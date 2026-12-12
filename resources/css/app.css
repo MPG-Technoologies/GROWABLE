@@ -10,6 +10,10 @@
 
 /* Re-assign Flux's gray of choice... */
 @theme {
+    --color-brand: #1dc26c;
+    --color-brand-gold: #f1c300;
+    --color-brand-dark: #071009;
+
     --color-zinc-50: var(--color-mist-50);
     --color-zinc-100: var(--color-mist-100);
     --color-zinc-200: var(--color-mist-200);
@@ -24,15 +28,15 @@
 }
 
 @theme {
-    --color-accent: var(--color-green-600);
-    --color-accent-content: var(--color-green-600);
-    --color-accent-foreground: var(--color-white);
+    --color-accent: var(--color-brand);
+    --color-accent-content: var(--color-brand);
+    --color-accent-foreground: var(--color-brand-dark);
 }
 
 @layer theme {
     .dark {
-        --color-accent: var(--color-green-600);
-        --color-accent-content: var(--color-green-400);
-        --color-accent-foreground: var(--color-white);
+        --color-accent: var(--color-brand);
+        --color-accent-content: var(--color-brand);
+        --color-accent-foreground: var(--color-brand-dark);
     }
 }

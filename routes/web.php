@@ -1,11 +1,14 @@
 <?php
 
+use App\Http\Controllers\PublicPageController;
 use App\Http\Controllers\PublicShopController;
 use App\Http\Controllers\QrRedirectController;
 use App\Http\Controllers\ShopController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', [PublicShopController::class, 'landing'])->name('home');
+Route::get('/about', [PublicPageController::class, 'about'])->name('about');
+Route::get('/services', [PublicPageController::class, 'services'])->name('services');
 Route::get('/shops', [PublicShopController::class, 'index'])->name('shops.index');
 Route::get('/shops/{shop:slug}', [PublicShopController::class, 'show'])->name('shops.show');
 Route::get('/r/{token}', QrRedirectController::class)

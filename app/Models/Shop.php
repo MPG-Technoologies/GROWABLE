@@ -63,6 +63,11 @@ class Shop extends Model
         return $this->hasOne(GoogleRatingSnapshot::class)->latestOfMany('fetched_at');
     }
 
+    public function latestReview(): HasOne
+    {
+        return $this->hasOne(GoogleReview::class)->latestOfMany('reviewed_at');
+    }
+
     public function scopeActive($query)
     {
         return $query->where('status', 'active');

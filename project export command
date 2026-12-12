@@ -1,0 +1,22 @@
+OUT=project_export.txt
+{
+  echo "##### PROJECT TREE #####"
+  find app routes config database resources tests -type f \
+    -not -name "*.sqlite*" -not -path "*/node_modules/*" | sort
+  echo
+} > "$OUT"
+
+for f in $(find app routes config database resources tests -type f \
+    \( -name "*.php" -o -name "*.js" -o -name "*.css" -o -name "*.json" -o -name "*.md" \) \
+    -not -path "*/node_modules/*" | sort) \
+    composer.json package.json vite.config.js phpunit.xml phpstan.neon .env.example; do
+  [ -f "$f" ] && grep -Iq . "$f" && {
+    echo "=================================================="
+    echo "FILE: $f"
+    echo "=================================================="
+    cat "$f"
+    echo
+  } >> "$OUT"
+done
+
+wc -c "$OUT"
