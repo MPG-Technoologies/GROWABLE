@@ -16,5 +16,6 @@ storage/framework/sessions/*
 storage/framework/views/*
 supabase/.temp
 supabase/.branches
+bootstrap/cache/*.php
 tests
 .phpunit.cache

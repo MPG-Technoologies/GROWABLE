@@ -39,12 +39,12 @@ COPY . .
 COPY --from=composer_deps /app/vendor ./vendor
 COPY --from=frontend_assets /app/public/build ./public/build
 
-RUN rm -f public/hot public/fonts-manifest.dev.json database/database.sqlite \
+RUN rm -f bootstrap/cache/*.php public/hot public/fonts-manifest.dev.json database/database.sqlite \
     && mkdir -p storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
-    && php artisan package:discover --ansi || true \
+    && php artisan package:discover --ansi \
     && chown -R www-data:www-data storage bootstrap/cache
 
-RUN printf '#!/bin/sh\nset -e\nPORT_NUM="${PORT:-80}"\nsed -ri "s/Listen 80/Listen ${PORT_NUM}/" /etc/apache2/ports.conf\nsed -ri "s/<VirtualHost \\*:80>/<VirtualHost *:${PORT_NUM}>/" /etc/apache2/sites-available/000-default.conf\nif [ -n "${APP_KEY:-}" ]; then\n  php artisan config:cache || true\n  php artisan route:cache || true\n  php artisan view:cache || true\nfi\nexec apache2-foreground\n' > /usr/local/bin/docker-entrypoint.sh \
+RUN printf '#!/bin/sh\nset -e\nPORT_NUM="${PORT:-80}"\nsed -ri "s/Listen 80/Listen ${PORT_NUM}/" /etc/apache2/ports.conf\nsed -ri "s/<VirtualHost \\*:80>/<VirtualHost *:${PORT_NUM}>/" /etc/apache2/sites-available/000-default.conf\nif [ -n "${APP_KEY:-}" ]; then\n  php artisan config:cache\n  php artisan route:cache\n  php artisan view:cache\n  chown -R www-data:www-data storage bootstrap/cache\nfi\nexec apache2-foreground\n' > /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/docker-entrypoint.sh
 
 EXPOSE 80
