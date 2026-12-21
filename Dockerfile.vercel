@@ -1,0 +1,51 @@
+# syntax=docker/dockerfile:1
+
+FROM composer:2 AS composer_deps
+WORKDIR /app
+COPY composer.json composer.lock ./
+RUN composer install \
+    --no-dev \
+    --no-interaction \
+    --no-progress \
+    --prefer-dist \
+    --no-scripts \
+    --ignore-platform-reqs
+
+FROM node:22-bookworm-slim AS frontend_assets
+WORKDIR /app
+COPY package.json package-lock.json vite.config.js ./
+RUN npm ci
+COPY resources ./resources
+COPY public ./public
+COPY --from=composer_deps /app/vendor ./vendor
+RUN npm run build
+
+FROM php:8.4-apache
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libpq-dev unzip \
+    && docker-php-ext-install -j"$(nproc)" pdo_pgsql pgsql opcache \
+    && a2enmod rewrite headers \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV APACHE_DOCUMENT_ROOT=/var/www/html/public
+RUN sed -ri -e 's!/var/www/html!${APACHE_DOCUMENT_ROOT}!g' /etc/apache2/sites-available/*.conf \
+    && sed -ri -e 's!/var/www/!${APACHE_DOCUMENT_ROOT}!g' /etc/apache2/apache2.conf /etc/apache2/conf-available/*.conf \
+    && sed -ri -e 's/AllowOverride None/AllowOverride All/g' /etc/apache2/apache2.conf
+
+WORKDIR /var/www/html
+
+COPY . .
+COPY --from=composer_deps /app/vendor ./vendor
+COPY --from=frontend_assets /app/public/build ./public/build
+
+RUN rm -f public/hot public/fonts-manifest.dev.json database/database.sqlite \
+    && mkdir -p storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
+    && php artisan package:discover --ansi || true \
+    && chown -R www-data:www-data storage bootstrap/cache
+
+RUN printf '#!/bin/sh\nset -e\nPORT_NUM="${PORT:-80}"\nsed -ri "s/Listen 80/Listen ${PORT_NUM}/" /etc/apache2/ports.conf\nsed -ri "s/<VirtualHost \\*:80>/<VirtualHost *:${PORT_NUM}>/" /etc/apache2/sites-available/000-default.conf\nif [ -n "${APP_KEY:-}" ]; then\n  php artisan config:cache || true\n  php artisan route:cache || true\n  php artisan view:cache || true\nfi\nexec apache2-foreground\n' > /usr/local/bin/docker-entrypoint.sh \
+    && chmod +x /usr/local/bin/docker-entrypoint.sh
+
+EXPOSE 80
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
