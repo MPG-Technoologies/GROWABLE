@@ -4,6 +4,7 @@ app/Actions/Fortify/ResetUserPassword.php
 app/Concerns/PasswordValidationRules.php
 app/Concerns/ProfileValidationRules.php
 app/Http/Controllers/Controller.php
+app/Http/Controllers/PublicPageController.php
 app/Http/Controllers/PublicShopController.php
 app/Http/Controllers/QrRedirectController.php
 app/Http/Controllers/ShopController.php
@@ -48,6 +49,7 @@ database/seeders/ShopSeeder.php
 resources/css/app.css
 resources/js/app.js
 resources/js/passkeys.js
+resources/views/about.blade.php
 resources/views/components/app-logo.blade.php
 resources/views/components/app-logo-icon.blade.php
 resources/views/components/auth-header.blade.php
@@ -70,6 +72,9 @@ resources/views/layouts/auth.blade.php
 resources/views/layouts/auth/card.blade.php
 resources/views/layouts/auth/simple.blade.php
 resources/views/layouts/auth/split.blade.php
+resources/views/layouts/public.blade.php
+resources/views/layouts/public/footer.blade.php
+resources/views/layouts/public/header.blade.php
 resources/views/livewire/auth/confirm-password.blade.php
 resources/views/livewire/auth/forgot-password.blade.php
 resources/views/livewire/auth/login.blade.php
@@ -85,6 +90,7 @@ resources/views/livewire/settings/two-factor/recovery-codes.blade.php
 resources/views/partials/head.blade.php
 resources/views/partials/settings-heading.blade.php
 resources/views/partials/theme-toggle.blade.php
+resources/views/services.blade.php
 resources/views/shops/index.blade.php
 resources/views/shops/show.blade.php
 resources/views/welcome.blade.php
@@ -99,6 +105,8 @@ tests/Feature/Auth/RegistrationTest.php
 tests/Feature/Auth/TwoFactorChallengeTest.php
 tests/Feature/DashboardTest.php
 tests/Feature/ExampleTest.php
+tests/Feature/PublicPagesTest.php
+tests/Feature/PublicShopTest.php
 tests/Feature/Settings/ProfileUpdateTest.php
 tests/Feature/Settings/SecurityTest.php
 tests/Pest.php
@@ -277,6 +285,28 @@ abstract class Controller
 }
 
 ==================================================
+FILE: app/Http/Controllers/PublicPageController.php
+==================================================
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\View\View;
+
+class PublicPageController extends Controller
+{
+    public function about(): View
+    {
+        return view('about');
+    }
+
+    public function services(): View
+    {
+        return view('services');
+    }
+}
+
+==================================================
 FILE: app/Http/Controllers/PublicShopController.php
 ==================================================
 <?php
@@ -294,7 +324,7 @@ class PublicShopController extends Controller
     public function landing(Request $request): View
     {
         $shops = Shop::active()
-            ->with(['category', 'latestRating', 'photos'])
+            ->with(['category', 'latestRating', 'latestReview', 'photos'])
             ->latest()
             ->limit(6)
             ->get();
@@ -306,17 +336,27 @@ class PublicShopController extends Controller
 
     public function index(Request $request): View
     {
+        $validated = $request->validate([
+            'rating' => ['nullable', 'in:4,4.5'],
+        ]);
+
         $shops = Shop::active()
-            ->with(['category', 'latestRating'])
+            ->with(['category', 'latestRating', 'photos'])
             ->when($request->search, function ($query, $search) {
                 $query->where(function ($query) use ($search) {
                     $query->where('name', 'like', "%{$search}%")
-                        ->orWhere('description', 'like', "%{$search}%");
+                        ->orWhere('description', 'like', "%{$search}%")
+                        ->orWhere('address', 'like', "%{$search}%")
+                        ->orWhereHas('category', fn ($categoryQuery) => $categoryQuery->where('name', 'like', "%{$search}%"));
                 });
             })
             ->when($request->category, fn ($query, $category) => $query->whereHas(
                 'category',
                 fn ($categoryQuery) => $categoryQuery->where('slug', $category),
+            ))
+            ->when($validated['rating'] ?? null, fn ($query, $rating) => $query->whereHas(
+                'latestRating',
+                fn ($ratingQuery) => $ratingQuery->where('rating', '>=', $rating),
             ))
             ->latest()
             ->paginate(12)
@@ -331,7 +371,15 @@ class PublicShopController extends Controller
     {
         abort_unless($shop->status === 'active' && $shop->deleted_at === null, 404);
 
-        $shop->load(['category', 'photos', 'items', 'offers', 'latestRating']);
+        $shop->load([
+            'category',
+            'photos',
+            'items',
+            'offers',
+            'latestRating',
+            'reviews' => fn ($query) => $query->orderByDesc('reviewed_at')->limit(6),
+        ]);
+        $shop->loadCount('reviews');
 
         $deduplicationKey = $request->session()->getId();
         $recent = ShopEvent::where('shop_id', $shop->id)
@@ -1219,6 +1267,11 @@ class Shop extends Model
     public function latestRating(): HasOne
     {
         return $this->hasOne(GoogleRatingSnapshot::class)->latestOfMany('fetched_at');
+    }
+
+    public function latestReview(): HasOne
+    {
+        return $this->hasOne(GoogleReview::class)->latestOfMany('reviewed_at');
     }
 
     public function scopeActive($query)
@@ -3502,6 +3555,10 @@ FILE: resources/css/app.css
 
 /* Re-assign Flux's gray of choice... */
 @theme {
+    --color-brand: #1dc26c;
+    --color-brand-gold: #f1c300;
+    --color-brand-dark: #071009;
+
     --color-zinc-50: var(--color-mist-50);
     --color-zinc-100: var(--color-mist-100);
     --color-zinc-200: var(--color-mist-200);
@@ -3516,16 +3573,16 @@ FILE: resources/css/app.css
 }
 
 @theme {
-    --color-accent: var(--color-green-600);
-    --color-accent-content: var(--color-green-600);
-    --color-accent-foreground: var(--color-white);
+    --color-accent: var(--color-brand);
+    --color-accent-content: var(--color-brand);
+    --color-accent-foreground: var(--color-brand-dark);
 }
 
 @layer theme {
     .dark {
-        --color-accent: var(--color-green-600);
-        --color-accent-content: var(--color-green-400);
-        --color-accent-foreground: var(--color-white);
+        --color-accent: var(--color-brand);
+        --color-accent-content: var(--color-brand);
+        --color-accent-foreground: var(--color-brand-dark);
     }
 }
 ==================================================
@@ -3576,6 +3633,83 @@ import { Passkeys } from '@laravel/passkeys';
 
 window.Passkeys = Passkeys;
 window.dispatchEvent(new CustomEvent('passkeys:ready'));
+
+==================================================
+FILE: resources/views/about.blade.php
+==================================================
+<x-layouts::public title="About Growable" nav-active="about">
+    <div class="bg-[#f7f8f4] text-[#19312a] dark:bg-brand-dark dark:text-zinc-100">
+        <section class="relative overflow-hidden border-b border-zinc-200/80 py-14 dark:border-white/10 sm:py-20">
+            <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+                <p class="font-editorial text-lg text-brand">About Growable</p>
+                <h1 class="font-editorial mt-2 max-w-4xl text-4xl leading-[1.05] tracking-tight text-zinc-900 dark:text-white sm:text-6xl">
+                    Good places grow<br>
+                    <span class="italic text-brand">with their community.</span>
+                </h1>
+                <p class="mt-5 max-w-2xl text-sm leading-6 text-zinc-600 dark:text-zinc-300 sm:text-base sm:leading-7">
+                    Growable helps people find neighborhood businesses and gives local shops a simple way to share what they do.
+                </p>
+                <a href="{{ route('shops.index') }}" class="mt-7 inline-flex min-h-11 items-center justify-center rounded-lg bg-brand px-5 py-3 text-xs font-bold uppercase tracking-wide text-brand-dark transition-colors hover:bg-brand/90">
+                    Discover local shops
+                </a>
+            </div>
+        </section>
+
+        <section class="mx-auto grid max-w-7xl gap-8 px-4 py-12 sm:px-6 md:grid-cols-[.8fr_1.2fr] md:gap-14 lg:px-8 lg:py-16">
+            <div>
+                <p class="font-editorial text-lg text-brand">Why we’re here</p>
+                <h2 class="font-editorial mt-2 text-3xl leading-tight text-zinc-900 dark:text-zinc-100 sm:text-4xl">Make local easier to find.</h2>
+            </div>
+            <div class="space-y-4 text-sm leading-7 text-zinc-600 dark:text-zinc-300">
+                <p>
+                    Every neighborhood has independent shops, cafes, studios, and services worth knowing. Growable brings their public details into one place so customers can explore and decide where to go.
+                </p>
+                <p>
+                    Shop profiles can share useful information such as an introduction, address, website, photos, services, and products. Visitors can follow a shop’s review link to leave feedback on Google.
+                </p>
+                <p>
+                    We believe supporting local starts with a clear connection: help people discover a business, learn what it offers, and reach it directly.
+                </p>
+            </div>
+        </section>
+
+        <section class="border-y border-zinc-200/80 bg-white py-12 dark:border-white/10 dark:bg-white/[0.03] sm:py-16">
+            <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+                <div class="mb-7 max-w-2xl">
+                    <p class="font-editorial text-lg text-brand">A straightforward approach</p>
+                    <h2 class="font-editorial mt-1 text-3xl text-zinc-900 dark:text-zinc-100">From discovery to a real visit.</h2>
+                </div>
+                <div class="grid gap-4 md:grid-cols-3">
+                    <article class="rounded-2xl border border-zinc-200 bg-[#f7f8f4] p-5 dark:border-white/15 dark:bg-[#1b2921]">
+                        <p class="font-editorial text-xl text-brand">01</p>
+                        <h3 class="mt-3 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Explore nearby businesses</h3>
+                        <p class="mt-2 text-xs leading-5 text-zinc-600 dark:text-zinc-300">Search the directory by shop name, category, or details to find a place that fits.</p>
+                    </article>
+                    <article class="rounded-2xl border border-zinc-200 bg-[#f7f8f4] p-5 dark:border-white/15 dark:bg-[#1b2921]">
+                        <p class="font-editorial text-xl text-brand">02</p>
+                        <h3 class="mt-3 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Get to know each shop</h3>
+                        <p class="mt-2 text-xs leading-5 text-zinc-600 dark:text-zinc-300">Check a shop’s profile for its story, products or services, location, and ways to connect.</p>
+                    </article>
+                    <article class="rounded-2xl border border-zinc-200 bg-[#f7f8f4] p-5 dark:border-white/15 dark:bg-[#1b2921]">
+                        <p class="font-editorial text-xl text-brand">03</p>
+                        <h3 class="mt-3 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Share your experience</h3>
+                        <p class="mt-2 text-xs leading-5 text-zinc-600 dark:text-zinc-300">When available, use the shop’s review link to share feedback on Google.</p>
+                    </article>
+                </div>
+            </div>
+        </section>
+
+        <section class="mx-auto flex max-w-7xl flex-col gap-5 px-4 py-12 sm:px-6 md:flex-row md:items-center md:justify-between lg:px-8 lg:py-16">
+            <div>
+                <p class="font-editorial text-2xl text-zinc-900 dark:text-zinc-100">Find your next local favorite.</p>
+                <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-300">Browse the shops and businesses listed on Growable.</p>
+            </div>
+            <a href="{{ route('shops.index') }}" class="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg bg-brand px-5 py-3 text-xs font-bold uppercase tracking-wide text-brand-dark transition-colors hover:bg-brand/90">
+                Explore shops
+            </a>
+        </section>
+    </div>
+</x-layouts::public>
 
 ==================================================
 FILE: resources/views/components/app-logo.blade.php
@@ -4558,6 +4692,86 @@ FILE: resources/views/layouts/auth/split.blade.php
 </html>
 
 ==================================================
+FILE: resources/views/layouts/public.blade.php
+==================================================
+@props([
+    'title' => null,
+    'navActive' => null,
+])
+
+<!DOCTYPE html>
+<html lang="{{ str_replace('_', '-', app()->getLocale()) }}" class="scroll-smooth">
+<head>
+    @include('partials.head', ['title' => $title, 'siteName' => 'Growable'])
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500;1,9..144,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root { --growable-serif: "Fraunces", Georgia, serif; }
+        body { font-family: "Plus Jakarta Sans", sans-serif; }
+        .font-editorial { font-family: var(--growable-serif); }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { scrollbar-width: none; }
+    </style>
+</head>
+<body class="min-h-screen bg-white text-zinc-900 antialiased dark:bg-brand-dark dark:text-zinc-100">
+    @include('layouts.public.header', ['navActive' => $navActive])
+
+    <main>
+        {{ $slot }}
+    </main>
+
+    @include('layouts.public.footer')
+
+    @fluxScripts
+</body>
+</html>
+
+==================================================
+FILE: resources/views/layouts/public/footer.blade.php
+==================================================
+<footer class="mt-auto min-h-[5.5rem] border-t border-white/10 bg-[#020704] text-zinc-200">
+    <div class="mx-auto flex max-w-7xl items-center justify-end px-4 py-6 sm:px-6 lg:px-8">
+        <nav class="flex flex-wrap items-center justify-end gap-x-8 gap-y-3" aria-label="Footer navigation">
+            <a href="{{ route('shops.index') }}" class="text-sm text-brand underline underline-offset-2 transition-colors hover:text-brand/80">Explore all shops</a>
+            <a href="{{ route('register') }}" class="text-sm text-brand underline underline-offset-2 transition-colors hover:text-brand/80">Partner with Growable?</a>
+        </nav>
+    </div>
+</footer>
+
+==================================================
+FILE: resources/views/layouts/public/header.blade.php
+==================================================
+@php
+    $navActive = $navActive ?? null;
+    $aboutUrl = route('about');
+    $servicesUrl = route('services');
+    $discoverUrl = route('shops.index');
+@endphp
+
+<flux:header sticky class="border-b border-zinc-200/80 bg-white/90 backdrop-blur-md dark:border-white/10 dark:bg-brand-dark/90">
+    <flux:navbar class="mx-auto w-full max-w-7xl px-2 sm:px-4 lg:pl-4 lg:pr-2">
+        <div class="mx-auto flex w-full items-center justify-between">
+            <flux:brand href="{{ route('home') }}" aria-label="Growable home">
+                <span class="grid size-9 place-items-center text-brand">
+                    <svg class="size-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 20h10"/><path d="M10 20c5.5-2.5.8-6.4 3-10"/><path d="M9.5 9.4c1.1.8 1.8 2.2 2.3 3.7-2 .4-3.5.4-4.8-.3-1.2-.6-2.3-1.9-3-4.2 2.8-.5 4.4 0 5.5.8z"/><path d="M14.1 6a7 7 0 0 0-1.1 4c1.9-.1 3.3-.6 4.3-1.4 1-1 1.6-2.3 1.7-4.6-2.7.1-4 1-4.9 2z"/></svg>
+                </span>
+                <span class="text-lg font-bold tracking-tight sm:text-xl">Growable</span>
+            </flux:brand>
+
+            <div class="flex items-center gap-4 sm:gap-6">
+                <nav class="hidden items-center gap-4 sm:flex sm:gap-6 lg:gap-8" aria-label="Public navigation">
+                    <a href="{{ $aboutUrl }}" @class(['text-[9px] font-medium uppercase tracking-wide transition-colors hover:text-brand', 'text-brand' => $navActive === 'about', 'text-zinc-700 dark:text-zinc-200' => $navActive !== 'about']) @if($navActive === 'about') aria-current="page" @endif>About</a>
+                    <a href="{{ $servicesUrl }}" @class(['text-[9px] font-medium uppercase tracking-wide transition-colors hover:text-brand', 'text-brand' => $navActive === 'services', 'text-zinc-700 dark:text-zinc-200' => $navActive !== 'services']) @if($navActive === 'services') aria-current="page" @endif>Services</a>
+                    <a href="{{ $discoverUrl }}" class="text-[9px] font-medium uppercase tracking-wide text-zinc-700 transition-colors hover:text-brand dark:text-zinc-200">Discover</a>
+                </nav>
+                @include('partials.theme-toggle')
+            </div>
+        </div>
+    </flux:navbar>
+</flux:header>
+
+==================================================
 FILE: resources/views/livewire/auth/confirm-password.blade.php
 ==================================================
 <x-layouts::auth :title="__('Confirm password')">
@@ -5491,7 +5705,7 @@ FILE: resources/views/partials/head.blade.php
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
 <title>
-    {{ filled($title ?? null) ? $title.' - '.config('app.name', 'Laravel') : config('app.name', 'Laravel') }}
+    {{ filled($title ?? null) ? $title.' - '.($siteName ?? config('app.name', 'Laravel')) : ($siteName ?? config('app.name', 'Laravel')) }}
 </title>
 
 <link rel="icon" href="/favicon.ico" sizes="any">
@@ -5532,340 +5746,561 @@ FILE: resources/views/partials/theme-toggle.blade.php
 </button>
 
 ==================================================
+FILE: resources/views/services.blade.php
+==================================================
+<x-layouts::public title="Services" nav-active="services">
+    <div class="bg-[#f7f8f4] text-[#19312a] dark:bg-brand-dark dark:text-zinc-100">
+        <section class="border-b border-zinc-200/80 py-14 dark:border-white/10 sm:py-20">
+            <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+                <p class="font-editorial text-lg text-brand">Services</p>
+                <h1 class="font-editorial mt-2 max-w-4xl text-4xl leading-[1.05] tracking-tight text-zinc-900 dark:text-white sm:text-6xl">
+                    A clearer path from<br>
+                    <span class="italic text-brand">local discovery to connection.</span>
+                </h1>
+                <p class="mt-5 max-w-2xl text-sm leading-6 text-zinc-600 dark:text-zinc-300 sm:text-base sm:leading-7">
+                    Growable brings neighborhood businesses and the people looking for them together with searchable listings, useful shop profiles, and tracked review links.
+                </p>
+                <a href="{{ route('shops.index') }}" class="mt-7 inline-flex min-h-11 items-center justify-center rounded-lg bg-brand px-5 py-3 text-xs font-bold uppercase tracking-wide text-brand-dark transition-colors hover:bg-brand/90">
+                    Browse the directory
+                </a>
+            </div>
+        </section>
+
+        <section class="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8 lg:py-16">
+            <div class="mb-7 max-w-2xl">
+                <p class="font-editorial text-lg text-brand">What Growable offers</p>
+                <h2 class="font-editorial mt-1 text-3xl text-zinc-900 dark:text-zinc-100">Useful tools for local discovery.</h2>
+            </div>
+
+            <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <article class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/15 dark:bg-[#1b2921] sm:p-6">
+                    <span class="grid size-10 place-items-center rounded-full bg-brand/10 text-brand" aria-hidden="true">
+                        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+                    </span>
+                    <h3 class="mt-4 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Searchable shop directory</h3>
+                    <p class="mt-2 text-xs leading-5 text-zinc-600 dark:text-zinc-300">Customers can browse active shops and search by name, category, description, or address.</p>
+                </article>
+                <article class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/15 dark:bg-[#1b2921] sm:p-6">
+                    <span class="grid size-10 place-items-center rounded-full bg-brand/10 text-brand" aria-hidden="true">
+                        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 5.5v16M8 7h8m-8 4h8"/></svg>
+                    </span>
+                    <h3 class="mt-4 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Public shop profiles</h3>
+                    <p class="mt-2 text-xs leading-5 text-zinc-600 dark:text-zinc-300">Profiles bring a shop’s details, photos, location, website, products, and services together.</p>
+                </article>
+                <article class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/15 dark:bg-[#1b2921] sm:p-6">
+                    <span class="grid size-10 place-items-center rounded-full bg-brand/10 text-brand" aria-hidden="true">
+                        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.07 0l3-3A5 5 0 0 0 13 2.93l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3A5 5 0 0 0 11 21.07l1.71-1.71"/></svg>
+                    </span>
+                    <h3 class="mt-4 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Tracked review links</h3>
+                    <p class="mt-2 text-xs leading-5 text-zinc-600 dark:text-zinc-300">A shop’s review link records visits and redirects before sending customers to its Google review destination.</p>
+                </article>
+                <article class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/15 dark:bg-[#1b2921] sm:p-6">
+                    <span class="grid size-10 place-items-center rounded-full bg-brand/10 text-brand" aria-hidden="true">
+                        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5m0 14h17"/><path d="m7 15 4-4 3 2 5-6"/></svg>
+                    </span>
+                    <h3 class="mt-4 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Shop activity overview</h3>
+                    <p class="mt-2 text-xs leading-5 text-zinc-600 dark:text-zinc-300">Shop owners can review profile visits and Google redirects from their dashboard.</p>
+                </article>
+                <article class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/15 dark:bg-[#1b2921] sm:p-6">
+                    <span class="grid size-10 place-items-center rounded-full bg-brand/10 text-brand" aria-hidden="true">
+                        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 12 9 5 9-5m-18 4 9 5 9-5"/></svg>
+                    </span>
+                    <h3 class="mt-4 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Products and services</h3>
+                    <p class="mt-2 text-xs leading-5 text-zinc-600 dark:text-zinc-300">Shop pages can show offerings with descriptions and prices, helping visitors understand what’s available.</p>
+                </article>
+                <article class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/15 dark:bg-[#1b2921] sm:p-6">
+                    <span class="grid size-10 place-items-center rounded-full bg-brand/10 text-brand" aria-hidden="true">
+                        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>
+                    </span>
+                    <h3 class="mt-4 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Direct ways to connect</h3>
+                    <p class="mt-2 text-xs leading-5 text-zinc-600 dark:text-zinc-300">Public profiles give customers a clear route to a shop’s website, map, or Google review page.</p>
+                </article>
+            </div>
+        </section>
+
+        <section class="border-t border-zinc-200/80 bg-white py-12 dark:border-white/10 dark:bg-white/[0.03] sm:py-16">
+            <div class="mx-auto flex max-w-7xl flex-col gap-5 px-4 sm:px-6 md:flex-row md:items-center md:justify-between lg:px-8">
+                <div>
+                    <p class="font-editorial text-2xl text-zinc-900 dark:text-zinc-100">Ready to explore local?</p>
+                    <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-300">Find a shop and see what your neighborhood has to offer.</p>
+                </div>
+                <a href="{{ route('shops.index') }}" class="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg bg-brand px-5 py-3 text-xs font-bold uppercase tracking-wide text-brand-dark transition-colors hover:bg-brand/90">
+                    Discover shops
+                </a>
+            </div>
+        </section>
+    </div>
+</x-layouts::public>
+
+==================================================
 FILE: resources/views/shops/index.blade.php
 ==================================================
-<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Explore Shops — Growable</title>@vite(['resources/css/app.css','resources/js/app.js'])@fluxAppearance</head>
-<body data-theme-page class="bg-[#f7f8f4] text-[#19312a]">
-<header class="border-b border-[#19312a]/10 bg-white">
-    <nav class="mx-auto flex max-w-7xl items-center justify-between px-6 py-5">
-        <a href="/" class="flex items-center gap-2 text-xl font-bold"><span class="grid size-9 place-items-center rounded-full bg-[#1d5a46] text-white">G</span>Growable</a>
-        <div class="flex items-center gap-3"><a href="/" class="text-sm font-bold">Back home</a>@include('partials.theme-toggle')</div>
-    </nav>
-</header>
-<main class="mx-auto max-w-7xl px-6 py-12">
-    <div class="flex flex-col gap-6 md:flex-row md:items-end md:justify-between">
-        <div><p class="text-xs font-bold uppercase tracking-[0.2em] text-[#d47c46]">Explore</p><h1 class="mt-2 text-5xl font-bold tracking-tight">Find a local favorite</h1></div>
-        <form class="flex w-full max-w-md rounded-full bg-white p-2 shadow-sm">
-            <input name="search" value="{{ request('search') }}" placeholder="Search shops" class="min-w-0 flex-1 border-0 bg-transparent px-4 outline-none">
-            @if(request('category'))<input type="hidden" name="category" value="{{ request('category') }}">@endif
-            <button class="rounded-full bg-[#19312a] px-5 py-2.5 text-sm font-bold text-white">Search</button>
-        </form>
+<x-layouts::public title="Shops and Businesses" nav-active="explore">
+    @php
+        $categoryImages = [
+            'restaurants' => 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=900&q=85',
+            'beauty-wellness' => 'https://images.unsplash.com/photo-1600334129128-685c5582fd35?auto=format&fit=crop&w=900&q=85',
+            'retail' => 'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=900&q=85',
+        ];
+    @endphp
+
+    <div class="min-h-screen bg-[#f7f8f4] text-[#19312a] dark:bg-brand-dark dark:text-zinc-100">
+        <section id="services" class="scroll-mt-24 mx-auto max-w-7xl px-4 pb-14 pt-8 sm:px-6 sm:pt-10 lg:px-8">
+            <div class="mb-6">
+                <p class="font-editorial text-lg leading-tight text-brand sm:text-xl">Shops and Businesses</p>
+                <h1 class="font-editorial mt-0.5 text-[2.4rem] leading-[1.05] tracking-tight text-zinc-900 dark:text-zinc-100 sm:text-5xl">
+                    search and discover
+                </h1>
+            </div>
+
+            <form action="{{ route('shops.index') }}" method="GET" class="grid gap-2 sm:grid-cols-2 md:grid-cols-[8.5rem_10rem_minmax(0,1fr)]">
+                <label class="relative">
+                    <span class="sr-only">Minimum rating</span>
+                    <select name="rating" class="h-11 w-full appearance-none rounded-full border border-zinc-300 bg-white px-4 pr-9 text-xs font-medium text-zinc-800 outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20 dark:border-white/15 dark:bg-[#1b2921] dark:text-zinc-100">
+                        <option value="">Rating</option>
+                        <option value="4.5" @selected(request('rating') === '4.5')>4.5+ stars</option>
+                        <option value="4" @selected(request('rating') === '4')>4+ stars</option>
+                    </select>
+                    <svg class="pointer-events-none absolute right-3 top-1/2 size-3.5 -translate-y-1/2 text-zinc-500" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.22 7.47a.75.75 0 0 1 1.06 0L10 11.19l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 8.53a.75.75 0 0 1 0-1.06Z" clip-rule="evenodd"/></svg>
+                </label>
+
+                <label class="relative">
+                    <span class="sr-only">Category</span>
+                    <select name="category" class="h-11 w-full appearance-none rounded-full border border-zinc-300 bg-white px-4 pr-9 text-xs font-medium text-zinc-800 outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20 dark:border-white/15 dark:bg-[#1b2921] dark:text-zinc-100">
+                        <option value="">All categories</option>
+                        @foreach($categories as $category)
+                            <option value="{{ $category->slug }}" @selected(request('category') === $category->slug)>{{ $category->name }}</option>
+                        @endforeach
+                    </select>
+                    <svg class="pointer-events-none absolute right-3 top-1/2 size-3.5 -translate-y-1/2 text-zinc-500" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.22 7.47a.75.75 0 0 1 1.06 0L10 11.19l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 8.53a.75.75 0 0 1 0-1.06Z" clip-rule="evenodd"/></svg>
+                </label>
+
+                <label class="flex h-11 min-w-0 items-center rounded-full border border-zinc-300 bg-white pl-4 pr-1.5 transition focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/20 dark:border-white/15 dark:bg-[#1b2921]">
+                    <span class="sr-only">Search shops, businesses, or places</span>
+                    <input
+                        name="search"
+                        value="{{ request('search') }}"
+                        placeholder="Search stores, businesses, restaurants..."
+                        class="min-w-0 flex-1 border-0 bg-transparent text-xs text-zinc-900 outline-none placeholder:text-zinc-500 focus:ring-0 dark:text-zinc-100 dark:placeholder:text-zinc-400"
+                    >
+                    <button type="submit" aria-label="Search" class="grid size-8 shrink-0 place-items-center rounded-full text-zinc-700 transition hover:bg-zinc-100 hover:text-brand dark:text-zinc-200 dark:hover:bg-white/10">
+                        <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+                    </button>
+                </label>
+            </form>
+
+            <div class="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 md:gap-6">
+                @forelse($shops as $shop)
+                    @php
+                        $shopImage = $shop->cover_photo
+                            ?: $shop->photos->first()?->url
+                            ?: ($categoryImages[$shop->category->slug] ?? $categoryImages['restaurants']);
+                    @endphp
+
+                    <article class="group min-w-0 overflow-hidden rounded-2xl border border-zinc-300/80 bg-white transition-transform duration-300 hover:-translate-y-1 dark:border-white/25 dark:bg-[#1b2921]">
+                        <a href="{{ route('shops.show', $shop) }}" class="m-1 block aspect-[1.55] overflow-hidden rounded-xl bg-zinc-200 dark:bg-white/10">
+                            <img
+                                src="{{ $shopImage }}"
+                                alt="{{ $shop->name }}"
+                                class="size-full object-cover transition-transform duration-500 group-hover:scale-105"
+                                loading="lazy"
+                            >
+                        </a>
+                        <div class="px-3 pb-3 pt-2">
+                            <div class="flex items-center justify-between gap-3">
+                                <h2 class="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100 sm:text-sm">{{ $shop->name }}</h2>
+                                <span class="shrink-0 text-[9px] font-medium text-brand sm:text-[10px]">{{ $shop->category->name }}</span>
+                            </div>
+                            <p class="mt-1 line-clamp-2 min-h-7 text-[10px] leading-relaxed text-zinc-600 dark:text-zinc-300">{{ $shop->description }}</p>
+                            <div class="mt-2.5 flex items-center justify-between gap-2 text-[9px] sm:text-[10px]">
+                                <a href="{{ route('shops.show', $shop) }}" class="shrink-0 font-semibold text-brand transition-colors hover:text-brand/80">
+                                    View shop <span aria-hidden="true">→</span>
+                                </a>
+                                <span class="truncate text-right text-zinc-500 dark:text-zinc-400">{{ $shop->address ?: $shop->category->name }}</span>
+                            </div>
+                        </div>
+                    </article>
+                @empty
+                    <div class="rounded-2xl border border-zinc-300/80 bg-white p-8 text-sm text-zinc-600 dark:border-white/20 dark:bg-[#1b2921] dark:text-zinc-300 md:col-span-3">
+                        No shops match your search. Try another category or search term.
+                    </div>
+                @endforelse
+            </div>
+
+            @if($shops->hasPages())
+                <div class="mt-8">{{ $shops->links() }}</div>
+            @endif
+        </section>
     </div>
-    <div class="mt-8 flex gap-2 overflow-x-auto pb-2">
-        <a href="{{ route('shops.index', ['search' => request('search')]) }}" class="shrink-0 rounded-full px-4 py-2 text-sm {{ !request('category') ? 'bg-[#19312a] text-white' : 'border border-[#19312a]/15' }}">All</a>
-        @foreach($categories as $category)
-            <a href="{{ route('shops.index', ['category' => $category->slug, 'search' => request('search')]) }}" class="shrink-0 rounded-full px-4 py-2 text-sm {{ request('category') === $category->slug ? 'bg-[#19312a] text-white' : 'border border-[#19312a]/15' }}">{{ $category->name }}</a>
-        @endforeach
-    </div>
-    <div class="mt-8 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-        @foreach($shops as $shop)
-            <article class="overflow-hidden rounded-[1.75rem] border border-[#19312a]/10 bg-white">
-                <div class="h-44 bg-[linear-gradient(135deg,#dce8cd,#9db99e)] p-5"><span class="rounded-full bg-white/90 px-3 py-1.5 text-xs font-bold">{{ $shop->category->name }}</span></div>
-                <div class="p-5"><div class="flex justify-between gap-3"><h2 class="text-xl font-bold">{{ $shop->name }}</h2><span class="font-bold">{{ number_format((float) ($shop->latestRating?->rating ?? 4.8), 1) }} ★</span></div><p class="mt-2 line-clamp-2 text-sm text-[#66766f]">{{ $shop->description }}</p><a href="{{ route('shops.show', $shop) }}" class="mt-5 inline-block text-sm font-bold text-[#2e7560]">View shop →</a></div>
-            </article>
-        @endforeach
-    </div>
-    <div class="mt-10">{{ $shops->links() }}</div>
-</main>
-</body>
-</html>
+</x-layouts::public>
 
 ==================================================
 FILE: resources/views/shops/show.blade.php
 ==================================================
-<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ $shop->name }} — Growable</title>@vite(['resources/css/app.css','resources/js/app.js'])@fluxAppearance</head>
-<body data-theme-page class="bg-[#f7f8f4] text-[#19312a]">
-<header class="border-b border-[#19312a]/10 bg-white"><nav class="mx-auto flex max-w-6xl items-center justify-between px-6 py-5"><a href="/" class="flex items-center gap-2 text-xl font-bold"><span class="grid size-9 place-items-center rounded-full bg-[#1d5a46] text-white">G</span>Growable</a><div class="flex items-center gap-3"><a href="{{ route('shops.index') }}" class="text-sm font-bold">← Explore</a>@include('partials.theme-toggle')</div></nav></header>
-<main>
-    <div class="h-72 bg-[linear-gradient(135deg,#bdd2ae,#6f987c)] md:h-[390px]"></div>
-    <div class="mx-auto max-w-6xl px-6">
-        <div class="-mt-16 rounded-[2rem] bg-white p-6 shadow-[0_18px_50px_rgba(25,49,42,.10)] md:p-10">
-            <div class="flex flex-col gap-6 md:flex-row md:items-end md:justify-between">
-                <div><p class="text-sm font-bold text-[#2e7560]">{{ $shop->category->name }}</p><h1 class="mt-2 text-4xl font-bold md:text-5xl">{{ $shop->name }}</h1><p class="mt-3 text-[#66766f]">{{ $shop->address }}</p></div>
-                <div class="flex items-center gap-3"><div class="text-right"><p class="text-2xl font-bold">{{ number_format((float) ($shop->latestRating?->rating ?? 4.8), 1) }} ★</p><p class="text-xs text-[#66766f]">{{ $shop->latestRating?->review_count ?? 0 }} reviews</p></div>
-                    @if($shop->google_review_url)<a href="{{ route('review.redirect', ['token' => $shop->qr_token, 'source' => 'direct']) }}" class="rounded-full bg-[#ed9360] px-5 py-3 font-bold">Add a review</a>@else<a href="{{ route('review.redirect', ['token' => $shop->qr_token, 'source' => 'direct']) }}" class="rounded-full bg-[#ed9360] px-5 py-3 font-bold">Leave a review</a>@endif
-                </div>
+<x-layouts::public :title="$shop->name" nav-active="explore">
+    @php
+        $categoryImages = [
+            'restaurants' => 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=1200&q=85',
+            'beauty-wellness' => 'https://images.unsplash.com/photo-1600334129128-685c5582fd35?auto=format&fit=crop&w=1200&q=85',
+            'retail' => 'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=1200&q=85',
+        ];
+        $heroImage = $shop->cover_photo
+            ?: $shop->photos->first()?->url
+            ?: ($categoryImages[$shop->category->slug] ?? $categoryImages['restaurants']);
+        $galleryPhotos = $shop->photos->reject(fn ($photo) => $photo->url === $heroImage)->take(3);
+        $mapsUrl = $shop->google_maps_url
+            ?: ($shop->address ? 'https://www.google.com/maps/search/?api=1&query='.urlencode($shop->address) : null);
+        $ratingCount = $shop->latestRating?->review_count ?? $shop->reviews_count;
+    @endphp
+
+    <div class="min-h-screen bg-[#f7f8f4] text-[#19312a] dark:bg-brand-dark dark:text-zinc-100">
+        <div class="mx-auto max-w-7xl px-4 pb-16 pt-8 sm:px-6 sm:pt-10 lg:px-8">
+            <div class="grid items-start gap-8 md:grid-cols-[minmax(0,1.05fr)_minmax(18rem,.95fr)] md:gap-8 lg:gap-10">
+                <main class="min-w-0">
+                    @if($shop->address)
+                        <p class="font-editorial text-sm text-brand sm:text-base">{{ $shop->address }}</p>
+                    @endif
+                    <p class="mt-2 text-xs font-semibold uppercase tracking-[0.16em] text-zinc-500 dark:text-zinc-400">{{ $shop->category->name }}</p>
+                    <h1 class="font-editorial mt-1 text-4xl leading-tight tracking-tight text-zinc-900 dark:text-zinc-100 sm:text-5xl">{{ $shop->name }}</h1>
+                    @if($shop->description)
+                        <p class="mt-3 max-w-2xl text-sm leading-6 text-zinc-700 dark:text-zinc-300">{{ $shop->description }}</p>
+                    @endif
+
+                    @if($galleryPhotos->isNotEmpty())
+                        <div class="mt-6 grid grid-cols-3 gap-3">
+                            @foreach($galleryPhotos as $photo)
+                                <a href="{{ $photo->url }}" target="_blank" rel="noopener noreferrer" class="group aspect-square overflow-hidden rounded-xl border border-zinc-300/80 bg-zinc-200 dark:border-white/15 dark:bg-white/10">
+                                    <img src="{{ $photo->url }}" alt="{{ $shop->name }} photo" class="size-full object-cover transition-transform duration-300 group-hover:scale-105" loading="lazy">
+                                </a>
+                            @endforeach
+                        </div>
+                    @endif
+
+                    <section class="mt-8">
+                        <h2 class="font-editorial text-2xl text-zinc-900 dark:text-zinc-100">About us</h2>
+                        <p class="mt-2 whitespace-pre-line text-sm leading-6 text-zinc-700 dark:text-zinc-300">{{ $shop->about ?: ($shop->overview ?: $shop->description) }}</p>
+                    </section>
+
+                    @if($shop->items->isNotEmpty())
+                        <section class="mt-9">
+                            <h2 class="font-editorial text-2xl text-zinc-900 dark:text-zinc-100">Services &amp; products</h2>
+                            <div class="mt-4 grid gap-3 sm:grid-cols-2">
+                                @foreach($shop->items as $item)
+                                    <article class="rounded-xl border border-zinc-300/80 bg-white p-4 dark:border-white/20 dark:bg-[#1b2921]">
+                                        <div class="flex items-start justify-between gap-3">
+                                            <h3 class="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{{ $item->name }}</h3>
+                                            @if($item->price_label || $item->price)
+                                                <span class="shrink-0 text-xs font-semibold text-brand">{{ $item->price_label ?: '₱'.number_format((float) $item->price, 2) }}</span>
+                                            @endif
+                                        </div>
+                                        @if($item->description)
+                                            <p class="mt-2 text-xs leading-5 text-zinc-600 dark:text-zinc-300">{{ $item->description }}</p>
+                                        @endif
+                                    </article>
+                                @endforeach
+                            </div>
+                        </section>
+                    @endif
+
+                    <section class="mt-10 border-t border-zinc-300/80 pt-6 dark:border-white/15">
+                        <div class="flex flex-wrap items-end justify-between gap-3">
+                            <div>
+                                <p class="font-editorial text-lg text-brand">Reviews</p>
+                                <h2 class="font-editorial text-2xl text-zinc-900 dark:text-zinc-100">From the community</h2>
+                            </div>
+                            @if($shop->latestRating)
+                                <div class="text-right">
+                                    <p class="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                                        {{ number_format((float) $shop->latestRating->rating, 1) }}
+                                        <span class="text-brand-gold" aria-label="out of 5 stars">★★★★★</span>
+                                    </p>
+                                    <p class="text-[11px] text-zinc-500 dark:text-zinc-400">{{ number_format($ratingCount) }} Google reviews</p>
+                                </div>
+                            @else
+                                <p class="text-xs text-zinc-500 dark:text-zinc-400">No rating yet</p>
+                            @endif
+                        </div>
+
+                        @if($shop->reviews->isNotEmpty())
+                            <div class="mt-4 divide-y divide-zinc-300/70 dark:divide-white/10">
+                                @foreach($shop->reviews as $review)
+                                    <article class="py-4 first:pt-0">
+                                        <div class="flex items-center justify-between gap-3">
+                                            <h3 class="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{{ $review->author_name }}</h3>
+                                            <div class="flex shrink-0 items-center gap-2">
+                                                <span class="text-[10px] tracking-wide text-brand-gold" aria-label="{{ $review->rating }} out of 5 stars">{{ str_repeat('★', (int) $review->rating) }}{{ str_repeat('☆', max(0, 5 - (int) $review->rating)) }}</span>
+                                                @if($review->reviewed_at)
+                                                    <time datetime="{{ $review->reviewed_at->toDateString() }}" class="text-[10px] text-zinc-500 dark:text-zinc-400">{{ $review->reviewed_at->format('M j, Y') }}</time>
+                                                @endif
+                                            </div>
+                                        </div>
+                                        @if($review->body)
+                                            <p class="mt-2 text-xs leading-5 text-zinc-600 dark:text-zinc-300">{{ $review->body }}</p>
+                                        @endif
+                                    </article>
+                                @endforeach
+                            </div>
+                        @else
+                            <p class="mt-4 text-xs leading-5 text-zinc-600 dark:text-zinc-300">This shop hasn’t added any visitor reviews yet.</p>
+                        @endif
+
+                        <a href="{{ route('review.redirect', ['token' => $shop->qr_token, 'source' => 'direct']) }}" class="mt-5 inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-brand px-5 py-3 text-xs font-bold text-brand-dark transition-colors hover:bg-brand/90 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 dark:focus-visible:ring-offset-brand-dark sm:w-auto">
+                            Leave a review
+                        </a>
+                    </section>
+                </main>
+
+                <aside class="min-w-0 space-y-4 lg:sticky lg:top-24">
+                    <section class="overflow-hidden rounded-2xl border border-zinc-300/80 bg-white dark:border-white/20 dark:bg-[#1b2921]">
+                        <div class="aspect-[1.55] overflow-hidden bg-zinc-200 dark:bg-white/10">
+                            <img src="{{ $heroImage }}" alt="{{ $shop->name }}" class="size-full object-cover">
+                        </div>
+                        <div class="p-4">
+                            <h2 class="font-editorial text-lg text-zinc-900 dark:text-zinc-100">Visit {{ $shop->name }}</h2>
+                            <dl class="mt-3 space-y-3 text-xs">
+                                @if($shop->address)
+                                    <div>
+                                        <dt class="font-semibold text-brand">Address</dt>
+                                        <dd class="mt-0.5 text-zinc-600 dark:text-zinc-300">{{ $shop->address }}</dd>
+                                    </div>
+                                @endif
+                                <div>
+                                    <dt class="font-semibold text-brand">Category</dt>
+                                    <dd class="mt-0.5 text-zinc-600 dark:text-zinc-300">{{ $shop->category->name }}</dd>
+                                </div>
+                            </dl>
+                            @if($shop->website_url)
+                                <a href="{{ $shop->website_url }}" target="_blank" rel="noopener noreferrer" class="mt-4 inline-flex min-h-10 w-full items-center justify-center rounded-lg bg-brand px-4 py-2 text-xs font-bold text-brand-dark transition-colors hover:bg-brand/90">
+                                    Visit official website
+                                </a>
+                            @endif
+                            @if($mapsUrl)
+                                <a href="{{ $mapsUrl }}" target="_blank" rel="noopener noreferrer" class="mt-2 inline-flex min-h-10 w-full items-center justify-center rounded-lg border border-zinc-300 px-4 py-2 text-xs font-semibold text-zinc-700 transition-colors hover:border-brand hover:text-brand dark:border-white/20 dark:text-zinc-200">
+                                    Open Google Maps
+                                </a>
+                            @endif
+                        </div>
+                    </section>
+
+                    @if($shop->address || $mapsUrl)
+                        <section class="overflow-hidden rounded-2xl border border-zinc-300/80 bg-white dark:border-white/20 dark:bg-[#1b2921]">
+                            <div class="relative flex min-h-48 flex-col items-center justify-center overflow-hidden bg-[radial-gradient(ellipse_at_top_right,_rgba(29,194,108,.18),_transparent_60%)] px-6 py-7 text-center">
+                                <span class="absolute -left-8 -top-8 size-36 rounded-full border border-brand/15" aria-hidden="true"></span>
+                                <span class="absolute -bottom-16 -right-8 size-48 rounded-full border border-brand/15" aria-hidden="true"></span>
+                                <svg class="relative size-8 text-brand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>
+                                <p class="relative mt-3 text-xs font-semibold uppercase tracking-[0.14em] text-brand">Find us</p>
+                                @if($shop->address)
+                                    <p class="relative mt-1 max-w-xs text-sm text-zinc-700 dark:text-zinc-200">{{ $shop->address }}</p>
+                                @endif
+                            </div>
+                            @if($mapsUrl)
+                                <a href="{{ $mapsUrl }}" target="_blank" rel="noopener noreferrer" class="flex min-h-10 items-center justify-center bg-brand px-4 py-2 text-xs font-bold text-brand-dark transition-colors hover:bg-brand/90">
+                                    Open Google Maps
+                                </a>
+                            @endif
+                        </section>
+                    @endif
+                </aside>
             </div>
         </div>
-        <div class="grid gap-10 py-12 md:grid-cols-[1fr_320px]">
-            <section><h2 class="text-2xl font-bold">About</h2><p class="mt-4 leading-8 text-[#56685f]">{{ $shop->about ?: $shop->description }}</p>
-                @if($shop->items->isNotEmpty())<h2 class="mt-10 text-2xl font-bold">Services & products</h2><div class="mt-5 grid gap-3 sm:grid-cols-2">@foreach($shop->items as $item)<article class="rounded-2xl border border-[#19312a]/10 bg-white p-5"><div class="flex justify-between gap-3"><h3 class="font-bold">{{ $item->name }}</h3><span class="text-sm font-bold">{{ $item->price_label ?: ($item->price ? '₱'.number_format((float) $item->price, 2) : '') }}</span></div><p class="mt-2 text-sm text-[#66766f]">{{ $item->description }}</p></article>@endforeach</div>@endif
-            </section>
-            <aside class="rounded-[1.5rem] bg-[#19312a] p-6 text-white"><h2 class="text-xl font-bold">Visit</h2><dl class="mt-5 space-y-4 text-sm"><div><dt class="text-white/60">Address</dt><dd class="mt-1">{{ $shop->address ?: 'Address not provided' }}</dd></div>@if($shop->website_url)<div><dt class="text-white/60">Website</dt><dd class="mt-1"><a href="{{ $shop->website_url }}" target="_blank" class="underline">Visit website</a></dd></div>@endif</dl></aside>
-        </div>
     </div>
-</main>
-</body>
-</html>
+</x-layouts::public>
 
 ==================================================
 FILE: resources/views/welcome.blade.php
 ==================================================
-<!DOCTYPE html>
-<html lang="{{ str_replace('_', '-', app()->getLocale()) }}" class="scroll-smooth">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Growable — Local places, worth knowing.</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500;1,9..144,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-    @vite(['resources/css/app.css', 'resources/js/app.js'])
-    @fluxAppearance
-    <style>
-        :root { --growable-serif: "Fraunces", Georgia, serif; }
-        body { font-family: "Plus Jakarta Sans", sans-serif; }
-        .font-editorial { font-family: var(--growable-serif); }
-        .no-scrollbar::-webkit-scrollbar { display: none; }
-        .no-scrollbar { scrollbar-width: none; }
-    </style>
-</head>
-<body class="min-h-screen antialiased">
+<x-layouts::public title="Local places, worth knowing." nav-active="home">
+    @php
+        $featuredShop = $shops->first();
+        $neighborShop = $shops->skip(1)->first() ?? $featuredShop;
+        $reviewedShops = $shops->filter(fn ($shop) => $shop->latestReview)->take(4);
+        $categoryImages = [
+            'restaurants' => 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=900&q=85',
+            'beauty-wellness' => 'https://images.unsplash.com/photo-1600334129128-685c5582fd35?auto=format&fit=crop&w=900&q=85',
+            'retail' => 'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=900&q=85',
+        ];
+        $featuredImage = $featuredShop?->cover_photo ?: $featuredShop?->photos->first()?->url;
+        $neighborImage = $neighborShop?->cover_photo ?: $neighborShop?->photos->first()?->url;
+        $featuredFallback = $categoryImages[$featuredShop?->category->slug ?? ''] ?? $categoryImages['restaurants'];
+        $neighborFallback = $categoryImages[$neighborShop?->category->slug ?? ''] ?? $categoryImages['restaurants'];
+    @endphp
 
-    {{-- HEADER --}}
-    <flux:header sticky>
-        <flux:navbar class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-            <flux:brand href="{{ route('home') }}">
-                <span class="grid size-9 place-items-center rounded-full bg-accent text-accent-foreground shadow-sm">
-                    <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 20h10"/><path d="M10 20c5.5-2.5.8-6.4 3-10"/><path d="M9.5 9.4c1.1.8 1.8 2.2 2.3 3.7-2 .4-3.5.4-4.8-.3-1.2-.6-2.3-1.9-3-4.2 2.8-.5 4.4 0 5.5.8z"/><path d="M14.1 6a7 7 0 0 0-1.1 4c1.9-.1 3.3-.6 4.3-1.4 1-1 1.6-2.3 1.7-4.6-2.7.1-4 1-4.9 2z"/></svg>
-                </span>
-                <span class="text-xl font-bold tracking-tight">Growable</span>
-            </flux:brand>
-
-            <flux:spacer />
-
-            <div class="hidden items-center gap-7 md:flex">
-                <a href="{{ route('shops.index') }}" class="text-sm font-medium transition-colors hover:text-accent">Explore</a>
-                <a href="#categories" class="text-sm font-medium transition-colors hover:text-accent">Categories</a>
-                <a href="#why-growable" class="text-sm font-medium transition-colors hover:text-accent">About</a>
-            </div>
-
-            <flux:spacer />
-
-            <div class="flex shrink-0 items-center gap-2 sm:gap-3">
-                @include('partials.theme-toggle')
-                @auth
-                    <flux:button href="{{ route('dashboard') }}" variant="primary">Dashboard</flux:button>
-                @else
-                    <flux:button href="{{ route('login') }}" variant="ghost" class="hidden sm:inline-flex">Sign in</flux:button>
-                    <flux:button href="{{ route('register') }}" variant="primary">Join Growable</flux:button>
-                @endauth
-            </div>
-        </flux:navbar>
-    </flux:header>
-
-    <main>
-
-        {{-- HERO --}}
-        <section class="relative overflow-hidden pb-14 pt-10 lg:pb-20 lg:pt-16">
-            <div class="mx-auto grid max-w-7xl grid-cols-1 items-center gap-12 px-4 sm:px-6 lg:grid-cols-12 lg:gap-10 lg:px-8">
-                <div class="space-y-6 lg:col-span-7">
-                    <flux:badge color="orange" size="sm" class="rounded-full">Find your next favorite</flux:badge>
-
-                    <h1 class="font-editorial max-w-2xl text-[2.75rem] font-semibold leading-[1.08] tracking-tight sm:text-6xl lg:text-[4.25rem]">
+    <section class="relative overflow-hidden pb-10 pt-8 sm:pb-12 lg:pb-14 lg:pt-10">
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+            <div class="grid items-center gap-8 lg:grid-cols-12 lg:gap-10">
+                <div class="lg:col-span-6">
+                    <p class="mb-2 font-editorial text-sm text-brand-gold">Be found. Be loved.</p>
+                    <h1 class="font-editorial max-w-xl text-[3.25rem] font-medium leading-[.94] tracking-[-.045em] text-zinc-900 dark:text-white sm:text-6xl lg:text-[4.5rem]">
                         Local places,<br>
-                        <span class="font-medium italic text-accent">worth knowing.</span>
+                        <span class="font-medium italic text-brand">worth knowing.</span>
                     </h1>
+                    <p class="mt-5 max-w-lg text-sm leading-6 text-zinc-600 dark:text-zinc-300 sm:text-base">
+                        Explore trusted neighborhood businesses, discover what they offer, and share honest reviews with your community.
+                    </p>
 
-                    <flux:text size="lg" class="max-w-xl leading-relaxed">
-                        Explore trusted neighborhood businesses, discover what they offer, and share honest reviews with your community in just a few taps.
-                    </flux:text>
-
-                    <form action="{{ route('shops.index') }}" method="GET">
-                        <flux:fieldset class="flex flex-col gap-2 sm:flex-row sm:items-center">
-                            <div class="flex min-w-0 flex-1 items-center gap-3">
-                                <flux:icon.magnifying-glass class="size-5 shrink-0 text-zinc-400" />
-                                <flux:input
-                                    type="search"
-                                    name="search"
-                                    value="{{ request('search') }}"
-                                    placeholder="Search shops, cafes, spas, or services..."
-                                    class="border-0 bg-transparent shadow-none focus:ring-0"
-                                />
-                            </div>
-                            <flux:select name="category" class="sm:w-auto">
-                                <flux:select.option value="">All categories</flux:select.option>
-                                @foreach($categories as $category)
-                                    <flux:select.option value="{{ $category->slug }}" :selected="request('category') === $category->slug">{{ $category->name }}</flux:select.option>
-                                @endforeach
-                            </flux:select>
-                            <flux:button type="submit" variant="primary">Search</flux:button>
-                        </flux:fieldset>
-                    </form>
-
-                    <div class="flex flex-wrap items-center gap-x-6 gap-y-2 pt-1">
-                        <flux:text size="sm" class="inline-flex items-center gap-1.5">
-                            <svg class="size-4 text-green-600" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.857-9.809a.75.75 0 00-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z" clip-rule="evenodd"/></svg>
-                            Locally owned shops
-                        </flux:text>
-                        <flux:text size="sm" class="inline-flex items-center gap-1.5">
-                            <svg class="size-4 text-amber-500" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg>
+                    <div class="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-xs text-zinc-500 dark:text-zinc-400 sm:text-sm">
+                        <span class="inline-flex items-center gap-1.5">
+                            <span class="text-brand-gold" aria-hidden="true">★</span>
                             Reviews from real visitors
-                        </flux:text>
+                        </span>
+                        <span class="inline-flex items-center gap-1.5">
+                            <svg class="size-4 text-brand" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2a4 4 0 0 0-4 4v1H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-1V6a4 4 0 0 0-4-4Zm-2 5V6a2 2 0 1 1 4 0v1H8Z"/></svg>
+                            Trusted local businesses
+                        </span>
                     </div>
+
+                    <a href="{{ route('shops.index') }}" class="mt-6 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand px-6 py-3 text-sm font-bold uppercase tracking-wide text-brand-dark transition-colors hover:bg-brand/90 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 dark:focus-visible:ring-offset-brand-dark sm:max-w-md">
+                        Discover businesses
+                        <svg class="size-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+                    </a>
                 </div>
 
-                <div class="lg:col-span-5">
-                    <div class="relative mx-auto max-w-md lg:max-w-none">
-                        <div class="relative aspect-[4/3] overflow-hidden rounded-[2rem] border border-zinc-200 shadow-lg transition-transform duration-500 hover:scale-[1.01] dark:border-zinc-700">
-                            <img src="https://images.unsplash.com/photo-1554118811-1e0d58224f24?auto=format&fit=crop&w=1000&q=85" alt="Sunlit neighborhood cafe" class="size-full object-cover" fetchpriority="high">
-                            <div class="absolute inset-0 bg-gradient-to-tr from-black/50 via-black/10 to-transparent"></div>
-                            <span class="absolute left-4 top-4 rounded-full bg-white/90 px-3 py-1.5 text-xs font-semibold text-zinc-800 shadow-sm backdrop-blur-md">A little closer to local</span>
-                            <div class="absolute bottom-5 left-5 text-white">
-                                <p class="text-xs font-medium uppercase tracking-widest text-white/70">Discover something good</p>
-                                <p class="font-editorial mt-1 text-2xl font-medium">Around the corner.</p>
-                            </div>
+                <div class="lg:col-span-6">
+                    <div class="mx-auto max-w-xl lg:ml-auto">
+                        <p class="font-editorial mb-2 text-lg text-zinc-900 dark:text-zinc-100">Today’s top pick</p>
+                        <div class="relative aspect-[4/3]  overflow-hidden rounded-2xl border border-zinc-300/70 bg-zinc-200 dark:border-white/20 dark:bg-white/5">
+                            <img
+                                src="{{ $featuredImage ?: $featuredFallback }}"
+                                alt="{{ $featuredShop?->name ?: 'A welcoming neighborhood cafe' }}"
+                                class="size-full object-cover"
+                                fetchpriority="high"
+                            >
+                            <div class="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-black/10"></div>
+                            <span class="absolute left-3 top-3 rounded-full bg-white/90 px-3 py-1 text-[10px] font-semibold text-zinc-900 shadow-sm">
+                                {{ $featuredShop?->category->name ?: 'Coffee and dining' }}
+                            </span>
+                            @if($featuredShop)
+                                <div class="absolute bottom-4 left-4 text-white">
+                                    <p class="font-editorial text-xl">{{ $featuredShop->name }}</p>
+                                    <p class="mt-0.5 text-xs text-white/80">{{ $featuredShop->address ?: $featuredShop->category->name }}</p>
+                                </div>
+                            @endif
                         </div>
 
-                        <a href="{{ route('shops.index') }}" class="relative z-10 -mt-14 ml-3 block w-60 rounded-2xl border border-zinc-200 bg-white p-3.5 shadow-lg transition-transform duration-300 hover:-translate-y-1 dark:border-zinc-700 dark:bg-zinc-900 sm:-ml-6 sm:w-64">
-                            <div class="mb-3 h-24 overflow-hidden rounded-xl">
-                                <img src="https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=600&q=80" alt="" class="size-full object-cover" loading="lazy">
+                        <a href="{{ $neighborShop ? route('shops.show', $neighborShop) : route('shops.index') }}" class="relative z-9 -mt-10 ml-auto flex w-[min(82%,22rem)] items-center gap-3 rounded-2xl border border-zinc-300/70 bg-white/95 p-2.5 shadow-xl backdrop-blur transition-transform hover:-translate-y-1 dark:border-white/20 dark:bg-[#1c2921]/95 sm:-mt-12">
+                            <div class="h-[4.5rem] w-28 shrink-0 overflow-hidden rounded-xl bg-zinc-200 dark:bg-white/10">
+                                <img src="{{ $neighborImage ?: $neighborFallback }}" alt="{{ $neighborShop?->name ?: 'Local favorite' }}" class="size-full object-cover" loading="lazy">
                             </div>
-                            <div class="flex items-start justify-between gap-2">
-                                <div>
-                                    <p class="text-sm font-bold">Local favorites</p>
-                                    <flux:text size="xs" class="mt-0.5">Handpicked near you</flux:text>
-                                </div>
-                                <span class="text-xs font-semibold text-accent">Explore →</span>
+                            <div class="min-w-0 flex-1">
+                                <p class="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">{{ $neighborShop?->name ?: 'Local favorites' }}</p>
+                                <p class="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">Handpicked near you</p>
                             </div>
+                            <span class="shrink-0 text-[10px] font-semibold text-brand">Explore →</span>
                         </a>
 
-                        <div class="absolute -bottom-3 right-2 z-20 flex items-center gap-3 rounded-2xl border border-zinc-700 bg-zinc-900/95 px-4 py-3 text-white shadow-lg backdrop-blur-md sm:right-4">
-                            <span class="grid size-9 place-items-center rounded-xl bg-amber-400/20 text-base font-bold text-amber-300">★</span>
+                        <div class="relative z-9 -mt-3 ml-2 flex w-fit items-center gap-2 rounded-xl border border-zinc-500/60 bg-zinc-800/95 px-3 py-2 text-white shadow-lg sm:-mt-4">
                             <div>
-                                <p class="text-[11px] font-medium uppercase tracking-wider text-white/60">Community favorites</p>
-                                <p class="text-sm font-bold leading-tight">{{ $shops->count() }} <span class="font-normal text-white/60">local shops</span></p>
+                                <p class="text-[9px] text-zinc-300">Highly rated</p>
+                                @if($featuredShop?->latestRating)
+                                    <p class="text-xs font-semibold">{{ number_format((float) $featuredShop->latestRating->rating, 1) }} <span class="text-brand-gold">★★★★★</span></p>
+                                @else
+                                    <p class="text-xs font-semibold">Discover a local favorite</p>
+                                @endif
                             </div>
                         </div>
                     </div>
                 </div>
             </div>
-        </section>
+        </div>
+    </section>
 
-        {{-- CATEGORIES STRIP --}}
-        <section id="categories" class="scroll-mt-24 border-y border-zinc-200 py-5 dark:border-zinc-700">
-            <div class="no-scrollbar mx-auto flex max-w-7xl items-center gap-3 overflow-x-auto px-4 sm:px-6 lg:px-8">
-                <flux:text size="xs" class="mr-1 shrink-0 font-bold uppercase tracking-wider">Popular:</flux:text>
-                @foreach($categories as $category)
-                    <a href="{{ route('shops.index', ['category' => $category->slug]) }}"
-                       class="inline-flex shrink-0 items-center gap-2 rounded-full border border-zinc-200 px-4 py-2 text-sm font-medium transition-all hover:border-accent/40 hover:text-accent dark:border-zinc-700">
-                        {{ $category->name }}
-                        <flux:text size="xs">{{ $category->shops_count }}</flux:text>
-                    </a>
-                @endforeach
-            </div>
-        </section>
-
-        {{-- FEATURED SHOPS --}}
-        <section class="py-16 lg:py-20">
-            <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-                <div class="mb-10 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-                    <div>
-                        <flux:text size="xs" class="mb-1.5 font-bold uppercase tracking-widest text-accent">Community picks</flux:text>
-                        <flux:heading level="2" size="xl" class="font-editorial tracking-tight">Highly reviewed</flux:heading>
+    <section class="border-y border-zinc-200/80 py-6 dark:border-white/10">
+        <div class="mx-auto grid max-w-7xl grid-cols-1 gap-5 px-4 sm:grid-cols-2 sm:px-6 lg:grid-cols-4 lg:gap-7 lg:px-8">
+            @forelse($reviewedShops as $shop)
+                @php($review = $shop->latestReview)
+                <article class="min-w-0 border-b border-zinc-200/80 pb-4 last:border-0 dark:border-white/10 sm:border-0 sm:pb-0">
+                    <div class="flex items-center justify-between gap-2">
+                        <p class="truncate text-xs font-semibold text-zinc-800 dark:text-zinc-100">{{ $review->author_name }}</p>
+                        <span class="shrink-0 text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">{{ number_format((float) $review->rating, 1) }} <span class="text-brand-gold">{{ str_repeat('★', (int) $review->rating) }}</span></span>
                     </div>
-                    <flux:link href="{{ route('shops.index') }}" class="text-sm font-semibold">View all shops →</flux:link>
+                    @if($review->body)
+                        <p class="mt-2 line-clamp-3 text-[10px] leading-relaxed text-zinc-500 dark:text-zinc-400">{{ $review->body }}</p>
+                    @else
+                        <p class="mt-2 text-[10px] italic text-zinc-500 dark:text-zinc-400">This visitor left a {{ $review->rating }}-star rating.</p>
+                    @endif
+                    <div class="mt-3 flex items-center justify-between gap-2 text-[9px] text-zinc-500 dark:text-zinc-500">
+                        <span class="truncate">Review for {{ $shop->name }}</span>
+                        <a href="{{ route('shops.show', $shop) }}" class="shrink-0 font-semibold text-brand hover:underline">View shop →</a>
+                    </div>
+                </article>
+            @empty
+                <div class="sm:col-span-2 lg:col-span-4">
+                    <p class="text-center text-xs text-zinc-500 dark:text-zinc-400">Real reviews from local visitors will appear here as businesses join Growable.</p>
                 </div>
+            @endforelse
+        </div>
+    </section>
 
-                <div class="grid grid-cols-1 gap-7 md:grid-cols-2 lg:grid-cols-3">
-                    @php
-                        $cardImages = [
-                            'https://images.unsplash.com/photo-1554118811-1e0d58224f24?auto=format&fit=crop&w=900&q=80',
-                            'https://images.unsplash.com/photo-1600334129128-685c5582fd35?auto=format&fit=crop&w=900&q=80',
-                            'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=900&q=80',
-                        ];
-                    @endphp
-                    @forelse($shops->take(3) as $index => $shop)
-                        <flux:card class="group flex cursor-pointer flex-col overflow-hidden p-0 transition-all duration-300 hover:-translate-y-1">
-                            <a href="{{ route('shops.show', $shop) }}" class="relative h-52 overflow-hidden">
-                                <img src="{{ $shop->cover_photo ?: ($shop->photos->first()?->url ?: $cardImages[$index % count($cardImages)]) }}" alt="{{ $shop->name }}" class="size-full object-cover transition-transform duration-500 group-hover:scale-105" loading="lazy">
-                                <flux:badge size="sm" class="absolute left-3.5 top-3.5 backdrop-blur-md">{{ $shop->category->name }}</flux:badge>
-                                <span class="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/50 to-transparent"></span>
-                                <span class="absolute bottom-3 left-3.5 text-xs font-medium text-white/90">{{ $shop->address ?: 'Local favorite' }}</span>
-                            </a>
-                            <div class="flex flex-1 flex-col justify-between p-6">
-                                <div>
-                                    <div class="mb-2 flex items-start justify-between gap-2">
-                                        <flux:heading size="lg" class="font-bold transition-colors group-hover:text-accent">{{ $shop->name }}</flux:heading>
-                                        @if($shop->latestRating)
-                                            <flux:badge size="sm">
-                                                {{ number_format((float) $shop->latestRating->rating, 1) }}
-                                                <span class="text-amber-500">★</span>
-                                                <span class="opacity-60">({{ $shop->latestRating->review_count }})</span>
-                                            </flux:badge>
-                                        @else
-                                            <flux:badge size="sm" color="green">Local shop</flux:badge>
-                                        @endif
-                                    </div>
-                                    <flux:text size="sm" class="mb-5 line-clamp-2 leading-relaxed">{{ $shop->description }}</flux:text>
-                                </div>
-                                <div class="flex items-center justify-between border-t border-zinc-100 pt-3 dark:border-zinc-800">
-                                    <flux:text size="sm" class="inline-flex items-center gap-1 font-semibold text-accent transition-transform group-hover:translate-x-1">View shop →</flux:text>
-                                    <flux:text size="xs">{{ $shop->address ?: $shop->category->name }}</flux:text>
-                                </div>
+    <section id="featured-shops" class="scroll-mt-24 py-12 sm:py-14 lg:py-16">
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+            <div class="mb-6 flex items-end justify-between gap-4">
+                <div>
+                    <p class="font-editorial text-lg leading-tight text-brand">Top places</p>
+                    <h2 class="font-editorial text-2xl leading-tight text-zinc-900 dark:text-zinc-100 sm:text-3xl">highly reviewed</h2>
+                </div>
+                <a href="{{ route('shops.index') }}" class="shrink-0 text-xs font-medium text-brand transition-colors hover:text-brand/80 sm:text-sm">
+                    Explore all shops <span aria-hidden="true">→</span>
+                </a>
+            </div>
+
+            <div class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                @forelse($shops as $shop)
+                    <article class="group overflow-hidden rounded-2xl border border-zinc-300/80 bg-white transition-transform duration-300 hover:-translate-y-1 dark:border-white/30 dark:bg-[#1b2921]">
+                        <a href="{{ route('shops.show', $shop) }}" class="block overflow-hidden rounded-2xl p-1.5 pb-0">
+                            <div class="h-44 overflow-hidden rounded-xl bg-zinc-200 dark:bg-white/10 sm:h-48">
+                                <img
+                                    src="{{ $shop->cover_photo ?: ($shop->photos->first()?->url ?: ($categoryImages[$shop->category->slug] ?? $categoryImages['restaurants'])) }}"
+                                    alt="{{ $shop->name }}"
+                                    class="size-full object-cover transition-transform duration-500 group-hover:scale-105"
+                                    loading="lazy"
+                                >
                             </div>
-                        </flux:card>
-                    @empty
-                        <flux:text>No shops have been added yet. Check back soon.</flux:text>
-                    @endforelse
-                </div>
-            </div>
-        </section>
-
-        {{-- WHY GROWABLE --}}
-        <section id="why-growable" class="scroll-mt-24 border-t border-zinc-200 bg-zinc-50 py-16 dark:border-zinc-700 dark:bg-zinc-900/50">
-            <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-                <div class="mb-12 max-w-2xl">
-                    <flux:text size="xs" class="mb-2 font-bold uppercase tracking-widest text-accent">Why Growable</flux:text>
-                    <flux:heading level="2" size="xl" class="font-editorial">Built to help neighborhood gems thrive.</flux:heading>
-                </div>
-                <div class="grid grid-cols-1 gap-6 md:grid-cols-3 md:gap-8">
-                    <flux:card class="p-6">
-                        <div class="font-editorial mb-4 grid size-10 place-items-center rounded-xl bg-zinc-100 text-lg font-bold dark:bg-zinc-800">01</div>
-                        <flux:heading size="sm" class="mb-2 font-bold">Curated local discovery</flux:heading>
-                        <flux:text size="sm" class="leading-relaxed">Find independent cafes, studios, makers, and neighborhood staples worth getting to know.</flux:text>
-                    </flux:card>
-                    <flux:card class="p-6">
-                        <div class="font-editorial mb-4 grid size-10 place-items-center rounded-xl bg-zinc-100 text-lg font-bold dark:bg-zinc-800">02</div>
-                        <flux:heading size="sm" class="mb-2 font-bold">Thoughtful community reviews</flux:heading>
-                        <flux:text size="sm" class="leading-relaxed">Discover honest recommendations and share your favorite places with the people around you.</flux:text>
-                    </flux:card>
-                    <flux:card class="p-6">
-                        <div class="font-editorial mb-4 grid size-10 place-items-center rounded-xl bg-zinc-100 text-lg font-bold dark:bg-zinc-800">03</div>
-                        <flux:heading size="sm" class="mb-2 font-bold">Direct shop connection</flux:heading>
-                        <flux:text size="sm" class="leading-relaxed">Explore shop details and connect directly with small businesses in your neighborhood.</flux:text>
-                    </flux:card>
-                </div>
-            </div>
-        </section>
-
-    </main>
-
-    {{-- FOOTER --}}
-    <flux:footer>
-        <div class="mx-auto flex max-w-7xl flex-col gap-4 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
-            <flux:brand href="{{ route('home') }}">
-                <span class="grid size-7 place-items-center rounded-full bg-accent text-accent-foreground">
-                    <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 20h10"/><path d="M10 20c5.5-2.5.8-6.4 3-10"/><path d="M9.5 9.4c1.1.8 1.8 2.2 2.3 3.7-2 .4-3.5.4-4.8-.3-1.2-.6-2.3-1.9-3-4.2 2.8-.5 4.4 0 5.5.8z"/><path d="M14.1 6a7 7 0 0 0-1.1 4c1.9-.1 3.3-.6 4.3-1.4 1-1 1.6-2.3 1.7-4.6-2.7.1-4 1-4.9 2z"/></svg>
-                </span>
-                <span class="font-bold">Growable</span>
-            </flux:brand>
-            <flux:text size="sm">Discover local. Support small.</flux:text>
-            <div class="flex gap-5">
-                <flux:link href="{{ route('shops.index') }}" size="sm">Explore shops</flux:link>
-                @guest
-                    <flux:link href="{{ route('register') }}" size="sm">Join Growable</flux:link>
-                @endguest
+                        </a>
+                        <div class="p-3 pt-2.5">
+                            <div class="flex items-center justify-between gap-3">
+                                <h3 class="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">{{ $shop->name }}</h3>
+                                <span class="shrink-0 text-[9px] font-medium text-brand">{{ $shop->category->name }}</span>
+                            </div>
+                            <p class="mt-1 line-clamp-2 min-h-7 text-[10px] leading-relaxed text-zinc-500 dark:text-zinc-400">{{ $shop->description }}</p>
+                            <div class="mt-2.5 flex items-center justify-between gap-2 text-[9px]">
+                                <a href="{{ route('shops.show', $shop) }}" class="font-semibold text-brand transition-transform group-hover:translate-x-0.5">View shop →</a>
+                                <span class="truncate text-zinc-500 dark:text-zinc-400">{{ $shop->address ?: $shop->category->name }}</span>
+                            </div>
+                        </div>
+                    </article>
+                @empty
+                    <div class="rounded-2xl border border-zinc-200 p-8 text-sm text-zinc-600 dark:border-white/10 dark:text-zinc-300">
+                        No shops have been added yet. Check back soon.
+                    </div>
+                @endforelse
             </div>
         </div>
-    </flux:footer>
+    </section>
 
-</body>
-</html>
+    <section id="why-growable" class="scroll-mt-24 border-t border-zinc-200 bg-zinc-50 py-12 dark:border-white/10 dark:bg-brand-dark/80 sm:py-14">
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+            <div class="mb-7">
+                <p class="font-editorial text-lg leading-tight text-brand">Why Growable</p>
+                <h2 class="font-editorial text-2xl leading-tight text-zinc-900 dark:text-zinc-100 sm:text-3xl">Built to help neighborhood gems thrive.</h2>
+            </div>
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-3 md:gap-6">
+                <article class="rounded-2xl border border-zinc-300/80 bg-white p-5 dark:border-white/30 dark:bg-[#1b2921] sm:p-6">
+                    <h3 class="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Curated local discovery</h3>
+                    <p class="mt-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">Find independent cafes, studios, makers, and neighborhood staples worth getting to know.</p>
+                </article>
+                <article class="rounded-2xl border border-zinc-300/80 bg-white p-5 dark:border-white/30 dark:bg-[#1b2921] sm:p-6">
+                    <h3 class="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Thoughtful community reviews</h3>
+                    <p class="mt-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">Discover honest recommendations and share your favorite places with the people around you.</p>
+                </article>
+                <article class="rounded-2xl border border-zinc-300/80 bg-white p-5 dark:border-white/30 dark:bg-[#1b2921] sm:p-6">
+                    <h3 class="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Direct shop connection</h3>
+                    <p class="mt-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">Explore shop details and connect directly with small businesses in your neighborhood.</p>
+                </article>
+            </div>
+        </div>
+    </section>
+</x-layouts::public>
+
 ==================================================
 FILE: routes/console.php
 ==================================================
@@ -5916,12 +6351,15 @@ FILE: routes/web.php
 ==================================================
 <?php
 
+use App\Http\Controllers\PublicPageController;
 use App\Http\Controllers\PublicShopController;
 use App\Http\Controllers\QrRedirectController;
 use App\Http\Controllers\ShopController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', [PublicShopController::class, 'landing'])->name('home');
+Route::get('/about', [PublicPageController::class, 'about'])->name('about');
+Route::get('/services', [PublicPageController::class, 'services'])->name('services');
 Route::get('/shops', [PublicShopController::class, 'index'])->name('shops.index');
 Route::get('/shops/{shop:slug}', [PublicShopController::class, 'show'])->name('shops.show');
 Route::get('/r/{token}', QrRedirectController::class)
@@ -6265,7 +6703,101 @@ FILE: tests/Feature/ExampleTest.php
 test('returns a successful response', function () {
     $response = $this->get(route('home'));
 
-    $response->assertOk();
+    $response
+        ->assertOk()
+        ->assertSee('Discover businesses')
+        ->assertSee('Top places')
+        ->assertSee('Why Growable');
+});
+
+==================================================
+FILE: tests/Feature/PublicPagesTest.php
+==================================================
+<?php
+
+test('about and services are public pages and discover still opens shop search', function () {
+    $this->get(route('about'))
+        ->assertOk()
+        ->assertSee('Good places grow')
+        ->assertSee('Discover local shops');
+
+    $this->get(route('services'))
+        ->assertOk()
+        ->assertSee('Searchable shop directory')
+        ->assertSee('Tracked review links');
+
+    $home = $this->get(route('home'))->assertOk();
+    preg_match('/<nav[^>]+aria-label="Public navigation"[^>]*>(.*?)<\/nav>/s', $home->getContent(), $navigation);
+
+    expect($navigation[1] ?? '')->toContain('href="'.route('shops.index').'"');
+});
+
+test('public footer links to shop discovery and partner registration', function () {
+    $this->get(route('about'))
+        ->assertOk()
+        ->assertSee('Explore all shops')
+        ->assertSee('href="'.route('shops.index').'"', false)
+        ->assertSee('Partner with Growable?')
+        ->assertSee('href="'.route('register').'"', false)
+        ->assertDontSee('Discover local. Support small.');
+});
+
+==================================================
+FILE: tests/Feature/PublicShopTest.php
+==================================================
+<?php
+
+use App\Models\GoogleRatingSnapshot;
+use App\Models\Shop;
+use Database\Seeders\ShopSeeder;
+
+test('shop directory uses real ratings and filters shops by rating and category search', function () {
+    $this->seed(ShopSeeder::class);
+
+    $this->get(route('shops.show', 'the-garden-table'))
+        ->assertOk()
+        ->assertSee('No rating yet')
+        ->assertSee('About us')
+        ->assertSee('Open Google Maps')
+        ->assertSee('Visit official website');
+
+    $gardenTable = Shop::where('slug', 'the-garden-table')->firstOrFail();
+    $copperFork = Shop::where('slug', 'copper-fork')->firstOrFail();
+
+    GoogleRatingSnapshot::create([
+        'shop_id' => $gardenTable->id,
+        'rating' => 4.7,
+        'review_count' => 18,
+        'fetched_at' => now(),
+    ]);
+
+    GoogleRatingSnapshot::create([
+        'shop_id' => $copperFork->id,
+        'rating' => 4.2,
+        'review_count' => 9,
+        'fetched_at' => now(),
+    ]);
+
+    $this->get(route('shops.index'))
+        ->assertOk()
+        ->assertSee('search and discover')
+        ->assertSee('All categories')
+        ->assertSee('Discover')
+        ->assertSee('Services')
+        ->assertSee('data-theme-toggle')
+        ->assertDontSee('Sign in')
+        ->assertDontSee('Join Growable')
+        ->assertDontSee('4.8 <span class="text-brand-gold">');
+
+    $this->get(route('shops.index', ['rating' => '4.5']))
+        ->assertOk()
+        ->assertSee('The Garden Table')
+        ->assertDontSee('Copper Fork');
+
+    $this->get(route('shops.index', ['search' => 'Wellness']))
+        ->assertOk()
+        ->assertSee('Luma Skin Studio')
+        ->assertDontSee('The Garden Table');
 });
 
 ==================================================

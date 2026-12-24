@@ -14,13 +14,24 @@ class Shop extends Model
 
     protected $fillable = [
         'user_id', 'category_id', 'name', 'slug', 'description', 'overview', 'about',
-        'address', 'google_maps_url', 'website_url', 'cover_photo', 'qr_token',
+        'address', 'country_id', 'city_id', 'formatted_address', 'latitude', 'longitude',
+        'google_maps_url', 'website_url', 'cover_photo', 'qr_token',
         'google_review_url', 'google_place_id', 'status',
     ];
 
     public function owner(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id');
+    }
+
+    public function country(): BelongsTo
+    {
+        return $this->belongsTo(Country::class);
+    }
+
+    public function city(): BelongsTo
+    {
+        return $this->belongsTo(City::class);
     }
 
     public function category(): BelongsTo
