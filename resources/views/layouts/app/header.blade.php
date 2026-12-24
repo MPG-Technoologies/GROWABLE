@@ -4,16 +4,31 @@
         @include('partials.head')
     </head>
     <body class="min-h-screen bg-white text-zinc-900 dark:bg-[#0A120E] dark:text-zinc-100">
+        @php
+            $breadcrumbs = [['label' => 'Dashboard', 'href' => request()->routeIs('dashboard') ? null : route('dashboard')]];
+
+            if (request()->routeIs('dashboard.shops*')) {
+                $breadcrumbs[] = ['label' => 'My Shops', 'href' => request()->routeIs('dashboard.shops') ? null : route('dashboard.shops')];
+            } elseif (request()->routeIs('dashboard.reviews')) {
+                $breadcrumbs[] = ['label' => 'Reviews', 'href' => null];
+            } elseif (request()->routeIs('dashboard.analytics')) {
+                $breadcrumbs[] = ['label' => 'Analytics', 'href' => null];
+            }
+
+            if (request()->routeIs('dashboard.shops.edit')) {
+                $breadcrumbs[] = ['label' => $shop->name ?? 'Edit shop', 'href' => null];
+            }
+        @endphp
         <flux:header container class="border-b border-zinc-200 bg-zinc-50 dark:border-white/10 dark:bg-[#0E241B]">
             <flux:sidebar.toggle class="lg:hidden mr-2" icon="bars-2" inset="left" />
 
             <x-app-logo href="{{ route('dashboard') }}" wire:navigate />
 
-            <flux:navbar class="-mb-px max-lg:hidden">
-                <flux:navbar.item icon="layout-grid" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>
-                    {{ __('Dashboard') }}
-                </flux:navbar.item>
-            </flux:navbar>
+            <flux:breadcrumbs class="ms-4 max-w-full">
+                @foreach($breadcrumbs as $breadcrumb)
+                    <flux:breadcrumbs.item :href="$breadcrumb['href']">{{ $breadcrumb['label'] }}</flux:breadcrumbs.item>
+                @endforeach
+            </flux:breadcrumbs>
 
             <flux:spacer />
 

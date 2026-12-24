@@ -24,9 +24,24 @@ class ShopController extends Controller
             'redirects' => $shops->sum(fn (Shop $shop) => $shop->events()->where('event_type', 'google_redirect')->count()),
         ];
 
+        return view('dashboard', compact('stats'));
+    }
+
+    public function shops(Request $request): View
+    {
+        $shops = $request->user()->shops()
+            ->with(['category', 'latestRating', 'city', 'country'])
+            ->latest()
+            ->get();
+
+        return view('shops.index-dashboard', compact('shops'));
+    }
+
+    public function create(): View
+    {
         $categories = ShopCategory::orderBy('name')->get();
 
-        return view('dashboard', compact('shops', 'stats', 'categories'));
+        return view('shops.create', compact('categories'));
     }
 
     public function store(Request $request): RedirectResponse
@@ -35,7 +50,6 @@ class ShopController extends Controller
             'name' => ['required', 'string', 'max:255'],
             'category_id' => ['required', 'exists:shop_categories,id'],
             'description' => ['nullable', 'string', 'max:1000'],
-            'address' => ['nullable', 'string', 'max:255'],
             'google_review_url' => ['nullable', 'url', 'max:500'],
         ]);
 
@@ -46,7 +60,7 @@ class ShopController extends Controller
             $slug = $baseSlug.'-'.$counter++;
         }
 
-        Shop::create([
+        $shop = Shop::create([
             ...$validated,
             'user_id' => $request->user()->id,
             'slug' => $slug,
@@ -54,6 +68,7 @@ class ShopController extends Controller
             'status' => 'draft',
         ]);
 
-        return redirect()->route('dashboard')->with('status', 'Shop created successfully.');
+        return redirect()->route('dashboard.shops.edit', $shop)
+            ->with('status', 'Shop created successfully. Complete your shop setup.');
     }
 }
