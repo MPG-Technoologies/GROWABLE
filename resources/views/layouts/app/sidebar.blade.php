@@ -8,6 +8,9 @@
             $sidebarShops = auth()->check()
                 ? auth()->user()->shops()->latest()->get(['id', 'name'])
                 : collect();
+            $sidebarUnreadNotifications = auth()->check()
+                ? \App\Models\AppNotification::where('user_id', auth()->id())->where('is_read', false)->count()
+                : 0;
 
             $breadcrumbs = [['label' => 'Dashboard', 'href' => request()->routeIs('dashboard') ? null : route('dashboard')]];
 
@@ -40,7 +43,16 @@
                 <flux:sidebar.item icon="home" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>
                     {{ __('Dashboard') }}
                 </flux:sidebar.item>
-                <flux:sidebar.group expandable icon="building-storefront" heading="My Shops" class="grid">
+                <flux:sidebar.item
+                    icon="envelope"
+                    :href="route('dashboard.inbox')"
+                    :current="request()->routeIs('dashboard.inbox*')"
+                    :badge="$sidebarUnreadNotifications ?: null"
+                    wire:navigate
+                >
+                    Inbox
+                </flux:sidebar.item>
+                <flux:sidebar.group expandable :expanded="false" icon="building-storefront" heading="My Shops" class="grid">
                     @foreach($sidebarShops as $sidebarShop)
                         <flux:sidebar.item
                             :href="route('dashboard.shops.client', $sidebarShop)"
@@ -58,20 +70,60 @@
                         + Add Shop
                     </a>
                 </flux:sidebar.group>
-                <flux:sidebar.item icon="star" :href="route('dashboard.reviews')" :current="request()->routeIs('dashboard.reviews')" wire:navigate>
-                    {{ __('Reviews') }}
+
+
+                <flux:sidebar.item icon="credit-card" :href="route('dashboard.billing')" :current="request()->routeIs('dashboard.billing')" wire:navigate>
+                    Billing &amp; Pricing
                 </flux:sidebar.item>
-                <flux:sidebar.item icon="chart-bar" :href="route('dashboard.analytics')" :current="request()->routeIs('dashboard.analytics')" wire:navigate>
-                    {{ __('Analytics') }}
+                <flux:sidebar.item icon="lifebuoy" :href="route('dashboard.help')" :current="request()->routeIs('dashboard.help')" wire:navigate>
+                    Help &amp; Support
                 </flux:sidebar.item>
-                <flux:sidebar.group expandable icon="star" heading="Favorites" class="grid">
-                    <flux:sidebar.item href="#">Marketing site</flux:sidebar.item>
-                    <flux:sidebar.item href="#">Android app</flux:sidebar.item>
-                    <flux:sidebar.item href="#">Brand guidelines</flux:sidebar.item>
-                </flux:sidebar.group>
+
+                @if(auth()->user()->role === 'admin')
+                        <div class="mt-3 rounded-lg bg-amber-400/20 ring-1 ring-inset ring-amber-500 shadow-[0_0_5px_rgba(245,158,11,0.35)] dark:bg-amber-400/15 dark:ring-amber-400 dark:shadow-[0_0_5px_rgba(251,191,36,0.4)]">                        <flux:sidebar.group
+                            expandable
+                            icon="shield-check"
+                            heading="Admin"
+                            class="grid"
+                        >
+                            <flux:sidebar.item  :href="route('admin.dashboard')" :current="request()->routeIs('admin.dashboard')" wire:navigate>
+                                Dashboard
+                            </flux:sidebar.item>
+                            <flux:sidebar.item :href="route('admin.analytics')" :current="request()->routeIs('admin.analytics')" wire:navigate>
+                                Analytics
+                            </flux:sidebar.item>
+                            <flux:sidebar.item :href="route('admin.audit-log')" :current="request()->routeIs('admin.audit-log')" wire:navigate>
+                                Audit Log
+                            </flux:sidebar.item>
+                            <flux:sidebar.item :href="route('admin.settings')" :current="request()->routeIs('admin.settings')" wire:navigate>
+                                Settings
+                            </flux:sidebar.item>
+                            <flux:sidebar.item :href="route('admin.plans')" :current="request()->routeIs('admin.plans')" wire:navigate>
+                                Plans
+                            </flux:sidebar.item>
+                            <flux:sidebar.item :href="route('admin.subscriptions')" :current="request()->routeIs('admin.subscriptions')" wire:navigate>
+                                Subscriptions
+                            </flux:sidebar.item>
+                            <flux:sidebar.item :href="route('admin.payments')" :current="request()->routeIs('admin.payments')" wire:navigate>
+                                Payments
+                            </flux:sidebar.item>
+                            <flux:sidebar.item :href="route('admin.shops')" :current="request()->routeIs('admin.shops')" wire:navigate>
+                                All Shops
+                            </flux:sidebar.item>
+                        </flux:sidebar.group>
+                    </div>
+                @endif
             </flux:sidebar.nav>
 
             <flux:spacer />
+
+            <div class="mb-2 flex min-h-12 flex-col items-center justify-center px-2 text-center">
+                <div
+                    id="sidebar-utc-clock"
+                    class="origin-center whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-zinc-700 in-data-flux-sidebar-collapsed-desktop:my-8 in-data-flux-sidebar-collapsed-desktop:-rotate-90 dark:text-zinc-200"
+                >--:--:-- UTC</div>
+                <div id="sidebar-utc-date" class="mt-0.5 text-xs text-zinc-500 in-data-flux-sidebar-collapsed-desktop:hidden">Loading UTC...</div>
+            </div>
 
             <x-desktop-user-menu class="hidden lg:block" :name="auth()->user()->name" />
         </flux:sidebar>
@@ -144,6 +196,29 @@
                 <flux:toast />
             </flux:toast.group>
         @endpersist
+
+        <script>
+            (() => {
+                const clock = document.getElementById('sidebar-utc-clock');
+                const date = document.getElementById('sidebar-utc-date');
+                if (!clock || !date) return;
+
+                function updateUtcClock() {
+                    const now = new Date();
+                    clock.textContent = `${String(now.getUTCHours()).padStart(2, '0')}:${String(now.getUTCMinutes()).padStart(2, '0')}:${String(now.getUTCSeconds()).padStart(2, '0')} UTC`;
+                    date.textContent = now.toLocaleDateString(undefined, {
+                        timeZone: 'UTC',
+                        weekday: 'short',
+                        year: 'numeric',
+                        month: 'short',
+                        day: 'numeric',
+                    });
+                }
+
+                updateUtcClock();
+                window.setInterval(updateUtcClock, 1000);
+            })();
+        </script>
 
         @fluxScripts
     </body>

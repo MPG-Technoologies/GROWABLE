@@ -1,30 +1,53 @@
 ##### PROJECT TREE #####
 app/Actions/Fortify/CreateNewUser.php
 app/Actions/Fortify/ResetUserPassword.php
+app/Actions/Shop/GenerateShopQr.php
+app/Actions/Shop/GrantSubscription.php
+app/Actions/Shop/PublishShop.php
+app/Actions/Shop/ResolveShopLocation.php
 app/Concerns/PasswordValidationRules.php
 app/Concerns/ProfileValidationRules.php
+app/Enums/Feature.php
+app/Http/Controllers/AdminController.php
+app/Http/Controllers/BillingController.php
 app/Http/Controllers/Controller.php
+app/Http/Controllers/HelpController.php
+app/Http/Controllers/InboxController.php
 app/Http/Controllers/PublicPageController.php
 app/Http/Controllers/PublicShopController.php
 app/Http/Controllers/QrRedirectController.php
 app/Http/Controllers/ShopController.php
+app/Http/Controllers/ShopEditController.php
+app/Http/Middleware/EnsureUserHasRole.php
 app/Livewire/Actions/Logout.php
 app/Livewire/Settings/Appearance.php
 app/Livewire/Settings/DeleteUserForm.php
 app/Livewire/Settings/Profile.php
 app/Livewire/Settings/Security.php
 app/Livewire/Settings/TwoFactor/RecoveryCodes.php
+app/Models/AdminAction.php
+app/Models/AppNotification.php
+app/Models/City.php
+app/Models/Country.php
 app/Models/GoogleRatingSnapshot.php
 app/Models/GoogleReview.php
 app/Models/Offer.php
+app/Models/Plan.php
 app/Models/ShopCategory.php
+app/Models/ShopCustomer.php
 app/Models/ShopEvent.php
 app/Models/ShopItem.php
 app/Models/ShopPhoto.php
 app/Models/Shop.php
+app/Models/SubscriptionPayment.php
+app/Models/Subscription.php
 app/Models/User.php
+app/Observers/GoogleReviewObserver.php
 app/Providers/AppServiceProvider.php
 app/Providers/FortifyServiceProvider.php
+app/Services/GooglePlacesService.php
+app/Services/PayMongoGateway.php
+app/Support/Setting.php
 config/app.php
 config/auth.php
 config/cache.php
@@ -44,12 +67,28 @@ database/migrations/0001_01_01_000002_create_jobs_table.php
 database/migrations/2024_01_01_000000_create_passkeys_table.php
 database/migrations/2025_08_14_170933_add_two_factor_columns_to_users_table.php
 database/migrations/2026_12_07_000001_create_reviewboost_core_tables.php
+database/migrations/2026_12_21_180012_create_countries_table.php
+database/migrations/2026_12_21_180013_create_cities_table.php
+database/migrations/2026_12_21_180014_add_location_to_shops_table.php
+database/migrations/2026_12_24_000001_create_billing_tables.php
+database/migrations/2026_12_25_000001_create_app_notifications_table.php
+database/migrations/2026_12_26_000001_create_shop_customers_table.php
+database/migrations/2026_12_26_000002_add_notes_to_subscription_payments.php
+database/migrations/2026_12_27_000001_add_platform_tables.php
 database/seeders/DatabaseSeeder.php
 database/seeders/ShopSeeder.php
 resources/css/app.css
 resources/js/app.js
 resources/js/passkeys.js
 resources/views/about.blade.php
+resources/views/admin/analytics.blade.php
+resources/views/admin/dashboard.blade.php
+resources/views/admin/payments.blade.php
+resources/views/admin/plans.blade.php
+resources/views/admin/settings.blade.php
+resources/views/admin/shops.blade.php
+resources/views/admin/subscriptions.blade.php
+resources/views/billing/show.blade.php
 resources/views/components/app-logo.blade.php
 resources/views/components/app-logo-icon.blade.php
 resources/views/components/auth-header.blade.php
@@ -59,7 +98,11 @@ resources/views/components/passkey-registration.blade.php
 resources/views/components/passkey-verify.blade.php
 resources/views/components/placeholder-pattern.blade.php
 resources/views/components/settings/layout.blade.php
+resources/views/dashboard/billing.blade.php
 resources/views/dashboard.blade.php
+resources/views/dashboard/help.blade.php
+resources/views/dashboard/inbox.blade.php
+resources/views/errors/403.blade.php
 resources/views/flux/icon/book-open-text.blade.php
 resources/views/flux/icon/chevrons-up-down.blade.php
 resources/views/flux/icon/folder-git-2.blade.php
@@ -91,7 +134,12 @@ resources/views/partials/head.blade.php
 resources/views/partials/settings-heading.blade.php
 resources/views/partials/theme-toggle.blade.php
 resources/views/services.blade.php
+resources/views/shops/client.blade.php
+resources/views/shops/create.blade.php
+resources/views/shops/edit.blade.php
 resources/views/shops/index.blade.php
+resources/views/shops/index-dashboard.blade.php
+resources/views/shops/partials/subscription-summary.blade.php
 resources/views/shops/show.blade.php
 resources/views/welcome.blade.php
 routes/console.php
@@ -180,6 +228,183 @@ class ResetUserPassword implements ResetsUserPasswords
         $user->forceFill([
             'password' => $input['password'],
         ])->save();
+    }
+}
+
+==================================================
+FILE: app/Actions/Shop/GenerateShopQr.php
+==================================================
+<?php
+
+namespace App\Actions\Shop;
+
+use BaconQrCode\Common\ErrorCorrectionLevel;
+use BaconQrCode\Encoder\Encoder;
+use BaconQrCode\Renderer\Image\SvgImageBackEnd;
+use BaconQrCode\Renderer\ImageRenderer;
+use BaconQrCode\Renderer\RendererStyle\RendererStyle;
+use BaconQrCode\Writer;
+
+class GenerateShopQr
+{
+    public function svg(string $content): string
+    {
+        $renderer = new ImageRenderer(new RendererStyle(320, 4), new SvgImageBackEnd());
+
+        return (new Writer($renderer))->writeString($content);
+    }
+
+    public function png(string $content): string
+    {
+        $qr = Encoder::encode($content, ErrorCorrectionLevel::L());
+        $matrix = $qr->getMatrix();
+        $modules = $matrix->getWidth();
+        $margin = 4;
+        $scale = 8;
+        $size = ($modules + ($margin * 2)) * $scale;
+
+        $raw = '';
+        for ($y = 0; $y < $size; $y++) {
+            $raw .= "\0";
+            $moduleY = intdiv($y, $scale) - $margin;
+            for ($x = 0; $x < $size; $x++) {
+                $moduleX = intdiv($x, $scale) - $margin;
+                $black = $moduleX >= 0 && $moduleX < $modules
+                    && $moduleY >= 0 && $moduleY < $modules
+                    && $matrix->get($moduleX, $moduleY) === 1;
+                $raw .= $black ? "\0\0\0" : "\xff\xff\xff";
+            }
+        }
+
+        $png = "\x89PNG\r\n\x1a\n";
+        $png .= $this->chunk('IHDR', pack('NNCCCCC', $size, $size, 8, 2, 0, 0, 0));
+        $png .= $this->chunk('IDAT', gzcompress($raw));
+        $png .= $this->chunk('IEND', '');
+
+        return $png;
+    }
+
+    private function chunk(string $type, string $data): string
+    {
+        return pack('N', strlen($data)).$type.$data.pack('N', crc32($type.$data));
+    }
+}
+
+==================================================
+FILE: app/Actions/Shop/GrantSubscription.php
+==================================================
+<?php
+
+namespace App\Actions\Shop;
+
+use App\Models\Plan;
+use App\Models\Shop;
+use App\Models\SubscriptionPayment;
+use Illuminate\Support\Str;
+
+class GrantSubscription
+{
+    public function handle(Shop $shop, ?Plan $plan, int $days, ?string $comment = null)
+    {
+        $subscription = $shop->subscription()->firstOrCreate([]);
+        $from = collect([now(), $subscription->trial_ends_at, $subscription->paid_until])->filter()->max();
+
+        $subscription->update([
+            'plan_id' => $plan?->id ?? $subscription->plan_id,
+            'paid_until' => $from->copy()->addDays($days),
+        ]);
+
+        SubscriptionPayment::create([
+            'shop_id' => $shop->id,
+            'plan_id' => $plan?->id,
+            'amount_centavos' => 0,
+            'months' => null,
+            'gateway_ref' => 'admin:'.Str::uuid(),
+            'status' => 'paid',
+            'paid_at' => now(),
+            'notes' => $comment,
+        ]);
+
+        return $subscription;
+    }
+}
+
+==================================================
+FILE: app/Actions/Shop/PublishShop.php
+==================================================
+<?php
+
+namespace App\Actions\Shop;
+
+use App\Models\Shop;
+use App\Models\User;
+use App\Support\Setting;
+use Illuminate\Support\Facades\DB;
+
+class PublishShop
+{
+    public function handle(Shop $shop): bool
+    {
+        return DB::transaction(function () use ($shop) {
+            $owner = User::lockForUpdate()->findOrFail($shop->user_id);
+            $shop->refresh();
+
+            if ($shop->status === 'suspended') {
+                return false;
+            }
+
+            if (! $shop->subscription?->isActive()) {
+                if ($shop->subscription || $owner->trial_used_at) {
+                    return false;
+                }
+
+                $shop->subscription()->create([
+                    'plan_id' => Setting::get('trial_plan_id'),
+                    'trial_ends_at' => now()->addDays((int) Setting::get('trial_days', 14)),
+                ]);
+                $owner->forceFill(['trial_used_at' => now()])->save();
+            }
+
+            return $shop->update(['status' => 'active']);
+        });
+    }
+}
+
+==================================================
+FILE: app/Actions/Shop/ResolveShopLocation.php
+==================================================
+<?php
+
+namespace App\Actions\Shop;
+
+use App\Models\City;
+use App\Models\Country;
+
+class ResolveShopLocation
+{
+    /**
+     * Find or create the country and city, and return the shop columns.
+     */
+    public function handle(array $data): array
+    {
+        $country = Country::firstOrCreate(
+            ['iso_code' => strtoupper($data['country_code'])],
+            ['name' => $data['country_name']],
+        );
+
+        $city = empty($data['city_name']) ? null : City::firstOrCreate([
+            'country_id' => $country->id,
+            'name' => $data['city_name'],
+        ]);
+
+        return [
+            'country_id' => $country->id,
+            'city_id' => $city?->id,
+            'formatted_address' => $data['formatted_address'],
+            'address' => mb_substr($data['formatted_address'], 0, 255),
+            'latitude' => $data['latitude'],
+            'longitude' => $data['longitude'],
+        ];
     }
 }
 
@@ -273,6 +498,368 @@ trait ProfileValidationRules
 }
 
 ==================================================
+FILE: app/Enums/Feature.php
+==================================================
+<?php
+
+namespace App\Enums;
+
+enum Feature: string
+{
+    case Analytics = 'analytics';
+    case Customers = 'customers';
+    case Reviews = 'reviews';
+    case Offers = 'offers';
+}
+
+==================================================
+FILE: app/Http/Controllers/AdminController.php
+==================================================
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Actions\Shop\GrantSubscription;
+use App\Enums\Feature;
+use App\Models\Plan;
+use App\Models\Shop;
+use App\Models\Subscription;
+use App\Models\SubscriptionPayment;
+use App\Models\AdminAction;
+use App\Models\AppNotification;
+use App\Models\ShopEvent;
+use App\Models\GoogleRatingSnapshot;
+use App\Models\User;
+use App\Support\Setting;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\View\View;
+
+class AdminController extends Controller
+{
+    private function audit(Request $request, string $action, Shop|Plan|null $target, ?string $notes = null, array $metadata = []): void
+    {
+        AdminAction::create([
+            'actor_id' => $request->user()->id,
+            'action_type' => $action,
+            'target_type' => $target ? $target::class : null,
+            'target_id' => $target?->id,
+            'notes' => $notes,
+            'metadata' => $metadata ?: null,
+        ]);
+    }
+
+    public function grantSubscription(Request $request, Shop $shop, GrantSubscription $action): RedirectResponse
+    {
+        $data = $request->validate([
+            'plan_id' => ['nullable', 'exists:plans,id'],
+            'days' => ['required', 'integer', 'min:1', 'max:7'],
+            'comment' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $action->handle(
+            $shop,
+            isset($data['plan_id']) ? Plan::find($data['plan_id']) : null,
+            $data['days'],
+            $data['comment'] ?? null,
+        );
+        $this->audit($request, 'grant_subscription', $shop, $data['comment'] ?? null, ['days' => $data['days']]);
+
+        return back()->with('status', 'Subscription extended.');
+    }
+
+    public function dashboard(): View
+    {
+        $activeSubscriptions = Subscription::where(function ($query) {
+            $query->where('trial_ends_at', '>', now())
+                ->orWhere('paid_until', '>', now());
+        })->count();
+
+        return view('admin.dashboard', [
+            'counts' => [
+                'shops' => Shop::count(),
+                'subscriptions' => Subscription::count(),
+                'active_subscriptions' => $activeSubscriptions,
+                'plans' => Plan::count(),
+                'pending_payments' => SubscriptionPayment::where('status', 'pending')->count(),
+                'paid_payments' => SubscriptionPayment::where('status', 'paid')->count(),
+            ],
+            'recentPayments' => SubscriptionPayment::with(['shop', 'plan'])->latest()->limit(5)->get(),
+        ]);
+    }
+
+    public function analytics(): View
+    {
+        $shops = Shop::withCount(['events'])->orderByDesc('events_count')->limit(10)->get();
+
+        return view('admin.analytics', [
+            'counts' => [
+                'shops' => Shop::count(),
+                'clients' => User::where('role', 'client')->count(),
+                'views' => ShopEvent::where('event_type', 'profile_view')->count(),
+                'scans' => ShopEvent::where('event_type', 'qr_scan')->count(),
+                'redirects' => ShopEvent::where('event_type', 'google_redirect')->count(),
+            ],
+            'mostActive' => $shops,
+            'ratingDistribution' => GoogleRatingSnapshot::selectRaw('ROUND(rating) as rating, COUNT(*) as count')
+                ->groupByRaw('ROUND(rating)')
+                ->orderByRaw('ROUND(rating)')
+                ->pluck('count', 'rating'),
+        ]);
+    }
+
+    public function settings(): View
+    {
+        $keys = ['trial_days', 'trial_plan_id', 'qr_grace_days', 'reminder_upcoming_days', 'reminder_window_days'];
+        $settings = collect($keys)->mapWithKeys(fn ($key) => [$key => Setting::get($key, match ($key) {
+            'trial_days' => 14,
+            'qr_grace_days' => 7,
+            'reminder_upcoming_days' => 7,
+            'reminder_window_days' => 7,
+            default => null,
+        })]);
+
+        return view('admin.settings', ['settings' => $settings, 'plans' => Plan::orderBy('name')->get()]);
+    }
+
+    public function updateSettings(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'trial_days' => ['required', 'integer', 'min:1'],
+            'trial_plan_id' => ['nullable', 'integer', 'exists:plans,id'],
+            'qr_grace_days' => ['required', 'integer', 'min:0'],
+            'reminder_upcoming_days' => ['required', 'integer', 'min:0'],
+            'reminder_window_days' => ['required', 'integer', 'min:0'],
+        ]);
+
+        foreach ($data as $key => $value) {
+            DB::table('system_settings')->updateOrInsert(['key' => $key], [
+                'value' => $value,
+                'updated_by' => $request->user()->id,
+                'updated_at' => now(),
+                'created_at' => now(),
+            ]);
+            Setting::forget($key);
+        }
+        $this->audit($request, 'update_settings', null, null, $data);
+
+        return back()->with('status', 'Settings saved.');
+    }
+
+    public function plans(): View
+    {
+        return view('admin.plans', ['plans' => Plan::orderBy('name')->get(), 'features' => Feature::cases()]);
+    }
+
+    public function storePlan(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'monthly_price_centavos' => ['required', 'integer', 'min:0'],
+            'yearly_discount_percent' => ['required', 'integer', 'between:0,100'],
+            'features' => ['nullable', 'array'],
+            'is_active' => ['nullable', 'boolean'],
+        ]);
+        $plan = Plan::create([
+            ...$data,
+            'features' => $data['features'] ?? [],
+            'is_active' => $request->boolean('is_active'),
+        ]);
+        $this->audit($request, 'create_plan', $plan);
+
+        return back()->with('status', 'Plan created.');
+    }
+
+    public function updatePlan(Request $request, Plan $plan): RedirectResponse
+    {
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'monthly_price_centavos' => ['required', 'integer', 'min:0'],
+            'yearly_discount_percent' => ['required', 'integer', 'between:0,100'],
+            'features' => ['nullable', 'array'],
+            'is_active' => ['nullable', 'boolean'],
+        ]);
+
+        $plan->update([
+            'name' => $data['name'],
+            'monthly_price_centavos' => $data['monthly_price_centavos'],
+            'yearly_discount_percent' => $data['yearly_discount_percent'],
+            'features' => $data['features'] ?? [],
+            'is_active' => $request->boolean('is_active'),
+        ]);
+        $this->audit($request, 'update_plan', $plan, null, $data);
+
+        return back()->with('status', 'Plan updated.');
+    }
+
+    public function subscriptions(): View
+    {
+        return view('admin.subscriptions', [
+            'subscriptions' => Subscription::with(['shop.owner', 'plan'])->latest()->paginate(25),
+            'plans' => Plan::where('is_active', true)->orderBy('name')->get(),
+        ]);
+    }
+
+    public function payments(): View
+    {
+        return view('admin.payments', [
+            'payments' => SubscriptionPayment::with(['shop.owner', 'plan'])->latest()->paginate(25),
+        ]);
+    }
+
+    public function shops(): View
+    {
+        return view('admin.shops', ['shops' => Shop::with(['owner', 'subscription'])->latest()->paginate(25)]);
+    }
+
+    public function setShopStatus(Request $request, Shop $shop): RedirectResponse
+    {
+        $data = $request->validate(['status' => ['required', 'in:active,draft,suspended']]);
+        $shop->update(['status' => $data['status']]);
+
+        AppNotification::create([
+            'user_id' => $shop->user_id,
+            'shop_id' => $shop->id,
+            'type' => 'shop_status_change',
+            'title' => 'Shop status changed',
+            'message' => "{$shop->name} status is now {$data['status']}.",
+            'tab' => 'overview',
+            'is_read' => false,
+        ]);
+        $this->audit($request, 'update_shop_status', $shop, null, ['status' => $data['status']]);
+
+        return back()->with('status', 'Shop status updated.');
+    }
+}
+
+==================================================
+FILE: app/Http/Controllers/BillingController.php
+==================================================
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Plan;
+use App\Models\Shop;
+use App\Models\SubscriptionPayment;
+use App\Services\PayMongoGateway;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\View\View;
+
+class BillingController extends Controller
+{
+    public function overview(Request $request): View
+    {
+        $shops = $request->user()->shops()
+            ->with(['subscription.plan'])
+            ->latest()
+            ->get();
+
+        return view('dashboard.billing', [
+            'shops' => $shops,
+            'plans' => Plan::where('is_active', true)->orderBy('monthly_price_centavos')->get(),
+        ]);
+    }
+
+    public function show(Request $request, Shop $shop): View
+    {
+        abort_unless($shop->user_id === $request->user()->id, 403);
+        $shop->load('subscription.plan');
+
+        return view('billing.show', [
+            'shop' => $shop,
+            'plans' => Plan::where('is_active', true)->orderBy('monthly_price_centavos')->get(),
+        ]);
+    }
+
+    public function extend(Request $request, Shop $shop, PayMongoGateway $gateway): RedirectResponse
+    {
+        abort_unless($shop->user_id === $request->user()->id, 403);
+        $data = $request->validate([
+            'plan_id' => ['required', 'exists:plans,id'],
+            'months' => ['required', 'integer', 'in:1,12'],
+        ]);
+        $plan = Plan::where('id', $data['plan_id'])->where('is_active', true)->firstOrFail();
+
+        $amount = $data['months'] === 12
+            ? $plan->yearlyPriceCentavos()
+            : $plan->monthly_price_centavos * $data['months'];
+
+        $payment = SubscriptionPayment::create([
+            'shop_id' => $shop->id,
+            'plan_id' => $plan->id,
+            'amount_centavos' => $amount,
+            'months' => $data['months'],
+            'gateway_ref' => (string) Str::uuid(),
+            'gateway' => 'paymongo',
+            'status' => 'pending',
+        ]);
+
+        $checkout = $gateway->checkout(
+            $payment->gateway_ref,
+            $amount,
+            "{$plan->name} - {$shop->name}",
+            route('dashboard.shops.billing', $shop).'?payment=success',
+            route('dashboard.shops.billing', $shop).'?payment=cancelled',
+        );
+
+        $payment->update(['provider_ref' => $checkout['provider_ref']]);
+
+        if (! $checkout['checkout_url']) {
+            return back()->withErrors(['payment' => 'Payment gateway did not return a checkout URL.']);
+        }
+
+        return redirect()->away($checkout['checkout_url']);
+    }
+
+    public function webhook(Request $request, PayMongoGateway $gateway)
+    {
+        abort_unless($gateway->verifySignature($request->getContent(), $request->header('paymongo-signature')), 401);
+
+        $event = $request->json('data.attributes');
+        $providerRef = $request->json('data.attributes.data.id')
+            ?? $request->json('data.attributes.data.attributes.checkout_session_id')
+            ?? null;
+        $payment = $providerRef
+            ? SubscriptionPayment::where('provider_ref', $providerRef)->lockForUpdate()->first()
+            : null;
+
+        if (! $payment) {
+            $reference = $request->json('data.attributes.data.attributes.reference_number');
+            $payment = $reference
+                ? SubscriptionPayment::where('gateway_ref', $reference)->lockForUpdate()->first()
+                : null;
+        }
+
+        if (! $payment) {
+            return response('', 404);
+        }
+
+        $eventType = $request->json('data.attributes.type');
+        if (str_contains((string) $eventType, 'failed') || str_contains((string) $eventType, 'cancelled')) {
+            $payment->update(['status' => 'failed']);
+            return response('', 200);
+        }
+
+        if ($payment->status === 'paid') {
+            return response('', 200);
+        }
+
+        DB::transaction(function () use ($payment) {
+            $payment->update(['status' => 'paid', 'paid_at' => now()]);
+            $subscription = $payment->shop->subscription()->firstOrCreate([]);
+            $subscription->extend($payment->plan, $payment->months);
+        });
+
+        return response('', 200);
+    }
+}
+
+==================================================
 FILE: app/Http/Controllers/Controller.php
 ==================================================
 <?php
@@ -282,6 +869,65 @@ namespace App\Http\Controllers;
 abstract class Controller
 {
     //
+}
+
+==================================================
+FILE: app/Http/Controllers/HelpController.php
+==================================================
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\View\View;
+
+class HelpController extends Controller
+{
+    public function index(): View
+    {
+        return view('dashboard.help');
+    }
+}
+
+==================================================
+FILE: app/Http/Controllers/InboxController.php
+==================================================
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\AppNotification;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\View\View;
+
+class InboxController extends Controller
+{
+    public function index(Request $request): View
+    {
+        $notifications = AppNotification::where('user_id', $request->user()->id)
+            ->latest()
+            ->get();
+
+        return view('dashboard.inbox', compact('notifications'));
+    }
+
+    public function open(Request $request, AppNotification $notification): RedirectResponse
+    {
+        abort_unless($notification->user_id === $request->user()->id, 403);
+
+        $notification->update(['is_read' => true, 'read_at' => now()]);
+
+        if ($notification->shop_id) {
+            $shop = $request->user()->shops()->find($notification->shop_id);
+            if ($shop) {
+                $tab = $notification->tab ?: 'overview';
+
+                return redirect()->route('dashboard.shops.client', ['shop' => $shop, 'tab' => $tab]);
+            }
+        }
+
+        return redirect()->route('dashboard.inbox');
+    }
 }
 
 ==================================================
@@ -413,14 +1059,25 @@ FILE: app/Http/Controllers/QrRedirectController.php
 namespace App\Http\Controllers;
 
 use App\Models\Shop;
+use App\Models\ShopCustomer;
 use App\Models\ShopEvent;
 use Illuminate\Http\Request;
 
 class QrRedirectController extends Controller
 {
-    public function __invoke(Request $request, string $token)
+    public function __invoke(Request $request, string $token, ?string $customerToken = null)
     {
-        $shop = Shop::active()->where('qr_token', $token)->firstOrFail();
+        $shop = Shop::active()->with('subscription')->where('qr_token', $token)->firstOrFail();
+        if ($shop->subscription && ! $shop->subscription->qrWorks()) {
+            abort(404);
+        }
+
+        if ($customerToken) {
+            $customer = ShopCustomer::where('shop_id', $shop->id)
+                ->where('link_token', $customerToken)
+                ->first();
+            $customer?->markReached();
+        }
 
         $source = $request->query('source', 'qr');
         if (! in_array($source, ['qr', 'direct', 'search', 'shared_link'], true)) {
@@ -428,7 +1085,7 @@ class QrRedirectController extends Controller
         }
 
         $sessionId = $request->session()->getId();
-        $deduplicationKey = $shop->id.':'.$sessionId;
+        $deduplicationKey = $sessionId;
         $recent = ShopEvent::where('shop_id', $shop->id)
             ->whereIn('event_type', ['qr_scan', 'link_click'])
             ->where('session_id', $deduplicationKey)
@@ -494,9 +1151,24 @@ class ShopController extends Controller
             'redirects' => $shops->sum(fn (Shop $shop) => $shop->events()->where('event_type', 'google_redirect')->count()),
         ];
 
+        return view('dashboard', compact('stats'));
+    }
+
+    public function shops(Request $request): View
+    {
+        $shops = $request->user()->shops()
+            ->with(['category', 'latestRating', 'city', 'country'])
+            ->latest()
+            ->get();
+
+        return view('shops.index-dashboard', compact('shops'));
+    }
+
+    public function create(): View
+    {
         $categories = ShopCategory::orderBy('name')->get();
 
-        return view('dashboard', compact('shops', 'stats', 'categories'));
+        return view('shops.create', compact('categories'));
     }
 
     public function store(Request $request): RedirectResponse
@@ -505,7 +1177,6 @@ class ShopController extends Controller
             'name' => ['required', 'string', 'max:255'],
             'category_id' => ['required', 'exists:shop_categories,id'],
             'description' => ['nullable', 'string', 'max:1000'],
-            'address' => ['nullable', 'string', 'max:255'],
             'google_review_url' => ['nullable', 'url', 'max:500'],
         ]);
 
@@ -516,7 +1187,7 @@ class ShopController extends Controller
             $slug = $baseSlug.'-'.$counter++;
         }
 
-        Shop::create([
+        $shop = Shop::create([
             ...$validated,
             'user_id' => $request->user()->id,
             'slug' => $slug,
@@ -524,7 +1195,271 @@ class ShopController extends Controller
             'status' => 'draft',
         ]);
 
-        return redirect()->route('dashboard')->with('status', 'Shop created successfully.');
+        return redirect()->route('dashboard.shops.edit', $shop)
+            ->with('status', 'Shop created successfully. Complete your shop setup.');
+    }
+}
+
+==================================================
+FILE: app/Http/Controllers/ShopEditController.php
+==================================================
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Actions\Shop\ResolveShopLocation;
+use App\Actions\Shop\GenerateShopQr;
+use App\Actions\Shop\PublishShop;
+use App\Enums\Feature;
+use App\Models\ShopCustomer;
+use App\Models\Shop;
+use App\Models\ShopCategory;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Validation\Rule;
+use Illuminate\View\View;
+use Symfony\Component\HttpFoundation\StreamedResponse;
+
+class ShopEditController extends Controller
+{
+    public function customers(Request $request, Shop $shop): RedirectResponse
+    {
+        abort_unless($shop->user_id === $request->user()->id, 403);
+
+        return redirect()->route('dashboard.shops.client', ['shop' => $shop, 'tab' => 'customers']);
+    }
+
+    public function storeCustomer(Request $request, Shop $shop): RedirectResponse
+    {
+        abort_unless($shop->user_id === $request->user()->id, 403);
+        abort_unless($shop->hasFeature(Feature::Customers), 403);
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'phone' => ['nullable', 'string', 'max:50'],
+            'email' => ['nullable', 'email', 'max:255'],
+        ]);
+
+        do {
+            $token = Str::lower(Str::random(32));
+        } while (ShopCustomer::where('link_token', $token)->exists());
+
+        $shop->customers()->create([...$data, 'link_token' => $token]);
+
+        return redirect()->route('dashboard.shops.client', ['shop' => $shop, 'tab' => 'customers'])
+            ->with('status', 'Customer added.');
+    }
+
+    public function sendCustomerLink(Request $request, Shop $shop, ShopCustomer $customer): RedirectResponse
+    {
+        abort_unless($shop->user_id === $request->user()->id, 403);
+        abort_unless($shop->hasFeature(Feature::Customers), 403);
+        abort_unless($customer->shop_id === $shop->id, 404);
+
+        if ($customer->email && config('services.resend.key')) {
+            Http::withToken(config('services.resend.key'))->post('https://api.resend.com/emails', [
+                'from' => 'ReviewBoost <onboarding@resend.dev>',
+                'to' => [$customer->email],
+                'subject' => "Share your feedback for {$shop->name}",
+                'html' => 'Use this personalized link: '.route('review.redirect', [
+                    'token' => $shop->qr_token,
+                    'customerToken' => $customer->link_token,
+                ]),
+            ]);
+        }
+
+        $customer->update(['sent_at' => now()]);
+
+        return back()->with('status', config('services.resend.key') ? 'Customer email sent.' : 'Customer link marked as sent (email provider not configured).');
+    }
+
+    public function customerQr(Request $request, Shop $shop, ShopCustomer $customer, GenerateShopQr $qr): StreamedResponse
+    {
+        abort_unless($shop->user_id === $request->user()->id, 403);
+        abort_unless($shop->hasFeature(Feature::Customers), 403);
+        abort_unless($customer->shop_id === $shop->id, 404);
+
+        $url = route('review.redirect', ['token' => $shop->qr_token, 'customerToken' => $customer->link_token]);
+
+        return response()->streamDownload(
+            fn () => print($qr->png($url)),
+            Str::slug($customer->name).'-qr.png',
+            ['Content-Type' => 'image/png'],
+        );
+    }
+
+    public function publish(Request $request, Shop $shop, PublishShop $publish): RedirectResponse
+    {
+        abort_unless($shop->user_id === $request->user()->id, 403);
+
+        if (! $publish->handle($shop)) {
+            return back()->withErrors(['subscription' => 'This shop cannot be published. Payment or an available trial is required.']);
+        }
+
+        return back()->with('status', 'Shop published.');
+    }
+
+    public function client(Request $request, Shop $shop, GenerateShopQr $qr): View
+    {
+        abort_unless($shop->user_id === $request->user()->id, 403);
+
+        $shop->load([
+            'category',
+            'country',
+            'city',
+            'photos',
+            'items',
+            'offers',
+            'customers',
+            'latestRating',
+            'latestReview',
+            'subscription.plan',
+        ]);
+        $shop->load(['reviews' => fn ($query) => $query->orderByDesc('reviewed_at')->limit(5)]);
+
+        $totalReviews = $shop->reviews()->count();
+        $qrUrl = route('review.redirect', ['token' => $shop->qr_token, 'source' => 'qr']);
+        $qrSvg = $qr->svg($qrUrl);
+
+        $stats = [
+            'views' => $shop->events()->where('event_type', 'profile_view')->count(),
+            'redirects' => $shop->events()->where('event_type', 'google_redirect')->count(),
+            'scans' => $shop->events()->where('event_type', 'qr_scan')->count(),
+            'reviews' => $totalReviews,
+        ];
+
+        $subscription = $shop->subscription;
+        $subscriptionEnd = $subscription?->endsAt();
+        $isTrial = $subscription && $subscription->trial_ends_at
+            && (! $subscription->paid_until || $subscription->trial_ends_at->gt($subscription->paid_until));
+
+        $tabs = ['overview', 'usage', 'page-setup', 'utilities', 'customers', 'reviews', 'analytics', 'settings'];
+        $tab = $request->string('tab')->toString();
+        if (! in_array($tab, $tabs, true)) {
+            $tab = 'overview';
+        }
+
+        $categories = ShopCategory::orderBy('name')->get();
+        $canAccessCustomers = $shop->hasFeature(Feature::Customers);
+        $canAccessReviews = $shop->hasFeature(Feature::Reviews);
+        $canAccessAnalytics = $shop->hasFeature(Feature::Analytics);
+
+        return view('shops.client', compact(
+            'shop',
+            'qrSvg',
+            'stats',
+            'subscription',
+            'subscriptionEnd',
+            'isTrial',
+            'tab',
+            'tabs',
+            'categories',
+            'canAccessCustomers',
+            'canAccessReviews',
+            'canAccessAnalytics',
+        ));
+    }
+
+    public function edit(Request $request, Shop $shop, GenerateShopQr $qr): View
+    {
+        abort_unless($shop->user_id === $request->user()->id, 403);
+
+        $categories = ShopCategory::orderBy('name')->get();
+        $qrUrl = route('review.redirect', ['token' => $shop->qr_token, 'source' => 'qr']);
+        $qrSvg = $qr->svg($qrUrl);
+        $scanCount = $shop->events()->where('event_type', 'qr_scan')->count();
+
+        return view('shops.edit', compact('shop', 'categories', 'qrSvg', 'scanCount'));
+    }
+
+    public function downloadQr(Request $request, Shop $shop, GenerateShopQr $qr): StreamedResponse
+    {
+        abort_unless($shop->user_id === $request->user()->id, 403);
+        $url = route('review.redirect', ['token' => $shop->qr_token, 'source' => 'qr']);
+
+        return response()->streamDownload(
+            fn () => print($qr->png($url)),
+            str($shop->slug)->slug().'-qr.png',
+            ['Content-Type' => 'image/png'],
+        );
+    }
+
+    public function update(Request $request, Shop $shop, ResolveShopLocation $resolve, PublishShop $publish): RedirectResponse
+    {
+        abort_unless($shop->user_id === $request->user()->id, 403);
+
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'category_id' => ['required', 'exists:shop_categories,id'],
+            'description' => ['nullable', 'string', 'max:1000'],
+            'google_review_url' => ['nullable', 'url', 'max:500'],
+            'status' => ['nullable', 'in:draft,active'],
+            'formatted_address' => ['nullable', 'string', 'max:500'],
+            'country_code' => ['nullable', 'required_with:formatted_address', 'alpha', 'size:2'],
+            'country_name' => ['nullable', 'required_with:formatted_address', 'string', 'max:100'],
+            'city_name' => ['nullable', 'string', 'max:100'],
+            'latitude' => ['nullable', 'required_with:formatted_address', 'numeric', 'between:-90,90'],
+            'longitude' => ['nullable', 'required_with:formatted_address', 'numeric', 'between:-180,180'],
+            'google_place_id' => ['nullable', 'string', 'max:255', Rule::unique('shops')->ignore($shop->id)],
+            'google_maps_url' => ['nullable', 'url', 'max:500'],
+        ]);
+
+        $changes = [
+            'name' => $data['name'],
+            'category_id' => $data['category_id'],
+            'description' => $data['description'] ?? null,
+            'google_review_url' => $data['google_review_url'] ?? null,
+        ];
+
+        if (($data['status'] ?? null) === 'draft' && in_array($shop->status, ['draft', 'active'], true)) {
+            $changes['status'] = 'draft';
+        }
+
+        if (($data['status'] ?? null) === 'active') {
+            $shop->update($changes);
+            if (! $publish->handle($shop)) {
+                return redirect()->route('dashboard.shops.billing', $shop)
+                    ->withErrors(['subscription' => 'Payment or trial required to publish.']);
+            }
+
+            return redirect()->route('dashboard.shops.client', $shop)->with('status', 'Shop published.');
+        }
+
+        if (! empty($data['formatted_address'])) {
+            $changes += $resolve->handle($data);
+
+            foreach (['google_place_id', 'google_maps_url'] as $field) {
+                if (! empty($data[$field])) {
+                    $changes[$field] = $data[$field];
+                }
+            }
+        }
+
+        $shop->update($changes);
+
+        return redirect()->route('dashboard.shops.client', $shop)->with('status', 'Shop updated.');
+    }
+}
+
+==================================================
+FILE: app/Http/Middleware/EnsureUserHasRole.php
+==================================================
+<?php
+
+namespace App\Http\Middleware;
+
+use Closure;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
+
+class EnsureUserHasRole
+{
+    public function handle(Request $request, Closure $next, string $role): Response
+    {
+        abort_unless($request->user()?->role === $role, 403);
+
+        return $next($request);
     }
 }
 
@@ -1076,6 +2011,103 @@ class RecoveryCodes extends Component
 }
 
 ==================================================
+FILE: app/Models/AdminAction.php
+==================================================
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class AdminAction extends Model
+{
+    protected $fillable = ['actor_id', 'action_type', 'target_type', 'target_id', 'notes', 'metadata'];
+
+    protected function casts(): array
+    {
+        return ['metadata' => 'array'];
+    }
+}
+
+==================================================
+FILE: app/Models/AppNotification.php
+==================================================
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class AppNotification extends Model
+{
+    protected $table = 'notifications';
+
+    protected $fillable = ['user_id', 'shop_id', 'type', 'title', 'message', 'tab', 'is_read', 'read_at'];
+
+    protected function casts(): array
+    {
+        return ['is_read' => 'boolean', 'read_at' => 'datetime'];
+    }
+
+    public function shop(): BelongsTo
+    {
+        return $this->belongsTo(Shop::class);
+    }
+}
+
+==================================================
+FILE: app/Models/City.php
+==================================================
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+class City extends Model
+{
+    protected $fillable = ['country_id', 'name'];
+
+    public function country(): BelongsTo
+    {
+        return $this->belongsTo(Country::class);
+    }
+
+    public function shops(): HasMany
+    {
+        return $this->hasMany(Shop::class);
+    }
+}
+
+==================================================
+FILE: app/Models/Country.php
+==================================================
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+class Country extends Model
+{
+    protected $fillable = ['name', 'iso_code'];
+
+    public function cities(): HasMany
+    {
+        return $this->hasMany(City::class);
+    }
+
+    public function shops(): HasMany
+    {
+        return $this->hasMany(Shop::class);
+    }
+}
+
+==================================================
 FILE: app/Models/GoogleRatingSnapshot.php
 ==================================================
 <?php
@@ -1099,12 +2131,18 @@ FILE: app/Models/GoogleReview.php
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class GoogleReview extends Model
 {
     protected $fillable = [
         'shop_id', 'google_review_id', 'author_name', 'rating', 'body', 'reviewed_at', 'fetched_at',
     ];
+
+    public function shop(): BelongsTo
+    {
+        return $this->belongsTo(Shop::class);
+    }
 }
 
 ==================================================
@@ -1121,6 +2159,32 @@ class Offer extends Model
     protected $table = 'offers';
 
     protected $fillable = ['shop_id', 'title', 'description', 'valid_from', 'valid_until', 'status'];
+}
+
+==================================================
+FILE: app/Models/Plan.php
+==================================================
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class Plan extends Model
+{
+    protected $fillable = ['name', 'monthly_price_centavos', 'yearly_discount_percent', 'features', 'is_active'];
+
+    protected function casts(): array
+    {
+        return ['features' => 'array', 'is_active' => 'boolean'];
+    }
+
+    public function yearlyPriceCentavos(): int
+    {
+        $yearly = $this->monthly_price_centavos * 12;
+
+        return (int) round($yearly * (1 - ($this->yearly_discount_percent / 100)));
+    }
 }
 
 ==================================================
@@ -1144,6 +2208,36 @@ class ShopCategory extends Model
 }
 
 ==================================================
+FILE: app/Models/ShopCustomer.php
+==================================================
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class ShopCustomer extends Model
+{
+    protected $fillable = ['shop_id', 'name', 'phone', 'email', 'link_token', 'sent_at', 'redirected_at'];
+
+    protected function casts(): array
+    {
+        return ['sent_at' => 'datetime', 'redirected_at' => 'datetime'];
+    }
+
+    public function shop(): BelongsTo
+    {
+        return $this->belongsTo(Shop::class);
+    }
+
+    public function markReached(): void
+    {
+        $this->update(['redirected_at' => now()]);
+    }
+}
+
+==================================================
 FILE: app/Models/ShopEvent.php
 ==================================================
 <?php
@@ -1163,6 +2257,40 @@ class ShopEvent extends Model
     protected function casts(): array
     {
         return ['created_at' => 'datetime'];
+    }
+
+    protected static function booted(): void
+    {
+        static::created(function (ShopEvent $event) {
+            if ($event->event_type !== 'qr_scan') {
+                return;
+            }
+
+            $count = static::where('shop_id', $event->shop_id)->where('event_type', 'qr_scan')->count();
+            if (! in_array($count, [100, 500, 1000], true)) {
+                return;
+            }
+
+            $shop = $event->shop()->first();
+            if (! $shop?->owner) {
+                return;
+            }
+
+            AppNotification::create([
+                'user_id' => $shop->owner->id,
+                'shop_id' => $shop->id,
+                'type' => 'qr_milestone',
+                'title' => "QR milestone: {$count} scans",
+                'message' => "{$shop->name} reached {$count} QR scans.",
+                'tab' => 'usage',
+                'is_read' => false,
+            ]);
+        });
+    }
+
+    public function shop()
+    {
+        return $this->belongsTo(Shop::class);
     }
 }
 
@@ -1213,6 +2341,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use App\Enums\Feature;
+use Illuminate\Support\Facades\DB;
 
 class Shop extends Model
 {
@@ -1220,13 +2350,24 @@ class Shop extends Model
 
     protected $fillable = [
         'user_id', 'category_id', 'name', 'slug', 'description', 'overview', 'about',
-        'address', 'google_maps_url', 'website_url', 'cover_photo', 'qr_token',
+        'address', 'country_id', 'city_id', 'formatted_address', 'latitude', 'longitude',
+        'google_maps_url', 'website_url', 'cover_photo', 'qr_token',
         'google_review_url', 'google_place_id', 'status',
     ];
 
     public function owner(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id');
+    }
+
+    public function country(): BelongsTo
+    {
+        return $this->belongsTo(Country::class);
+    }
+
+    public function city(): BelongsTo
+    {
+        return $this->belongsTo(City::class);
     }
 
     public function category(): BelongsTo
@@ -1247,6 +2388,11 @@ class Shop extends Model
     public function offers(): HasMany
     {
         return $this->hasMany(Offer::class);
+    }
+
+    public function customers(): HasMany
+    {
+        return $this->hasMany(ShopCustomer::class);
     }
 
     public function events(): HasMany
@@ -1274,9 +2420,152 @@ class Shop extends Model
         return $this->hasOne(GoogleReview::class)->latestOfMany('reviewed_at');
     }
 
+    public function subscription(): HasOne
+    {
+        return $this->hasOne(Subscription::class);
+    }
+
+    public function canPublish(): bool
+    {
+        if ($this->status === 'suspended') {
+            return false;
+        }
+
+        if ($this->subscription?->isActive()) {
+            return true;
+        }
+
+        if ($this->subscription) {
+            return false;
+        }
+
+        $trialUsed = DB::table('users')->where('id', $this->user_id)->value('trial_used_at');
+
+        return $trialUsed === null;
+    }
+
+    public function hasFeature(Feature $feature): bool
+    {
+        $subscription = $this->subscription;
+        if (! $subscription?->isActive()) {
+            return false;
+        }
+
+        $plan = $subscription->plan;
+        if (! $plan && $trialPlanId = DB::table('system_settings')->where('key', 'trial_plan_id')->value('value')) {
+            $plan = Plan::find($trialPlanId);
+        }
+
+        return in_array($feature->value, $plan?->features ?? [], true);
+    }
+
     public function scopeActive($query)
     {
         return $query->where('status', 'active');
+    }
+}
+
+==================================================
+FILE: app/Models/SubscriptionPayment.php
+==================================================
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class SubscriptionPayment extends Model
+{
+    protected $fillable = ['shop_id', 'plan_id', 'amount_centavos', 'months', 'gateway_ref', 'gateway', 'provider_ref', 'status', 'paid_at', 'notes'];
+
+    protected function casts(): array
+    {
+        return ['paid_at' => 'datetime'];
+    }
+
+    public function shop(): BelongsTo
+    {
+        return $this->belongsTo(Shop::class);
+    }
+
+    public function plan(): BelongsTo
+    {
+        return $this->belongsTo(Plan::class);
+    }
+}
+
+==================================================
+FILE: app/Models/Subscription.php
+==================================================
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Carbon;
+use App\Support\Setting;
+use Illuminate\Database\Eloquent\Casts\Attribute;
+
+class Subscription extends Model
+{
+    protected $fillable = ['shop_id', 'plan_id', 'trial_ends_at', 'paid_until'];
+
+    protected function trialEndsAt(): Attribute
+    {
+        return Attribute::make(
+            get: fn ($value) => $value ? Carbon::parse($value, 'UTC') : null,
+            set: fn ($value) => $value ? Carbon::parse($value)->utc()->format('Y-m-d H:i:s') : null,
+        );
+    }
+
+    protected function paidUntil(): Attribute
+    {
+        return Attribute::make(
+            get: fn ($value) => $value ? Carbon::parse($value, 'UTC') : null,
+            set: fn ($value) => $value ? Carbon::parse($value)->utc()->format('Y-m-d H:i:s') : null,
+        );
+    }
+
+    public function shop(): BelongsTo
+    {
+        return $this->belongsTo(Shop::class);
+    }
+
+    public function plan(): BelongsTo
+    {
+        return $this->belongsTo(Plan::class);
+    }
+
+    public function isActive(): bool
+    {
+        return ($this->trial_ends_at?->isFuture() ?? false) || ($this->paid_until?->isFuture() ?? false);
+    }
+
+    public function endsAt(): ?Carbon
+    {
+        $end = collect([$this->trial_ends_at, $this->paid_until])
+            ->filter()
+            ->max();
+
+        return $end ? Carbon::instance($end->toMutable()) : null;
+    }
+
+    public function qrWorks(): bool
+    {
+        $graceDays = (int) Setting::get('qr_grace_days', 7);
+
+        return (bool) $this->endsAt()?->copy()->addDays($graceDays)->isFuture();
+    }
+
+    public function extend(Plan $plan, int $months): void
+    {
+        $from = collect([now(), $this->trial_ends_at, $this->paid_until])->filter()->max();
+        $this->update([
+            'plan_id' => $plan->id,
+            'paid_until' => $from->copy()->addMonthsNoOverflow($months),
+        ]);
     }
 }
 
@@ -1315,7 +2604,7 @@ use Laravel\Fortify\TwoFactorAuthenticatable;
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
-#[Fillable(['name', 'email', 'password', 'role', 'phone', 'status'])]
+#[Fillable(['name', 'email', 'password', 'role', 'phone', 'status', 'trial_used_at'])]
 #[Hidden(['password', 'two_factor_secret', 'two_factor_recovery_codes', 'remember_token'])]
 class User extends Authenticatable implements MustVerifyEmail, PasskeyUser
 {
@@ -1336,6 +2625,7 @@ class User extends Authenticatable implements MustVerifyEmail, PasskeyUser
     {
         return [
             'email_verified_at' => 'datetime',
+            'trial_used_at' => 'datetime',
             'password' => 'hashed',
         ];
     }
@@ -1354,6 +2644,42 @@ class User extends Authenticatable implements MustVerifyEmail, PasskeyUser
 }
 
 ==================================================
+FILE: app/Observers/GoogleReviewObserver.php
+==================================================
+<?php
+
+namespace App\Observers;
+
+use App\Models\AppNotification;
+use App\Models\GoogleReview;
+use Illuminate\Support\Facades\Http;
+
+class GoogleReviewObserver
+{
+    public function created(GoogleReview $review): void
+    {
+        AppNotification::create([
+            'user_id' => $review->shop->owner->id,
+            'shop_id' => $review->shop_id,
+            'type' => 'new_review',
+            'title' => 'New Google review',
+            'message' => "{$review->author_name} left a {$review->rating}-star review.",
+            'tab' => 'reviews',
+            'is_read' => false,
+        ]);
+
+        if (config('services.resend.key') && $review->shop->owner->email) {
+            Http::withToken(config('services.resend.key'))->post('https://api.resend.com/emails', [
+                'from' => 'ReviewBoost <onboarding@resend.dev>',
+                'to' => [$review->shop->owner->email],
+                'subject' => "New review for {$review->shop->name}",
+                'html' => "{$review->author_name} left a {$review->rating}-star review.",
+            ]);
+        }
+    }
+}
+
+==================================================
 FILE: app/Providers/AppServiceProvider.php
 ==================================================
 <?php
@@ -1361,6 +2687,8 @@ FILE: app/Providers/AppServiceProvider.php
 namespace App\Providers;
 
 use Carbon\CarbonImmutable;
+use App\Models\GoogleReview;
+use App\Observers\GoogleReviewObserver;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\ServiceProvider;
@@ -1382,6 +2710,7 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->configureDefaults();
+        GoogleReview::observe(GoogleReviewObserver::class);
     }
 
     /**
@@ -1501,6 +2830,198 @@ class FortifyServiceProvider extends ServiceProvider
                 ($credentialId ?: $request->session()->getId()).'|'.$request->ip(),
             );
         });
+    }
+}
+
+==================================================
+FILE: app/Services/GooglePlacesService.php
+==================================================
+<?php
+
+namespace App\Services;
+
+use App\Models\GoogleRatingSnapshot;
+use App\Models\GoogleReview;
+use App\Models\Shop;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Carbon;
+
+class GooglePlacesService
+{
+    public function fetchReviews(Shop $shop): void
+    {
+        $this->fetch($shop, 'reviews');
+    }
+
+    public function fetchRating(Shop $shop): void
+    {
+        $this->fetch($shop, 'rating');
+    }
+
+    private function fetch(Shop $shop, string $type): void
+    {
+        if (! $shop->google_place_id || ! config('services.google.maps_key')) {
+            $this->log($shop, $type, 'failed', 'Google Place ID or API key missing.');
+            return;
+        }
+
+        $response = Http::get('https://maps.googleapis.com/maps/api/place/details/json', [
+            'place_id' => $shop->google_place_id,
+            'fields' => 'rating,user_ratings_total,reviews',
+            'key' => config('services.google.maps_key'),
+        ]);
+
+        if (! $response->successful() || ($response->json('status') !== 'OK')) {
+            $this->log($shop, $type, 'failed', $response->json('error_message') ?? $response->json('status') ?? 'Request failed.');
+            return;
+        }
+
+        $result = $response->json('result', []);
+
+        if ($type === 'rating') {
+            GoogleRatingSnapshot::create([
+                'shop_id' => $shop->id,
+                'rating' => $result['rating'] ?? 0,
+                'review_count' => $result['user_ratings_total'] ?? 0,
+                'fetched_at' => now(),
+            ]);
+        } else {
+            foreach ($result['reviews'] ?? [] as $review) {
+                GoogleReview::updateOrCreate(
+                    ['google_review_id' => $review['time'].':'.$shop->id.':'.$review['author_name']],
+                    [
+                        'shop_id' => $shop->id,
+                        'author_name' => $review['author_name'] ?? 'Anonymous',
+                        'rating' => $review['rating'] ?? 0,
+                        'body' => $review['text'] ?? null,
+                        'reviewed_at' => Carbon::createFromTimestamp($review['time'] ?? now()->timestamp),
+                        'fetched_at' => now(),
+                    ],
+                );
+            }
+        }
+
+        $this->log($shop, $type, 'success', null);
+    }
+
+    private function log(Shop $shop, string $type, string $status, ?string $message): void
+    {
+        DB::table('google_fetch_logs')->insert([
+            'shop_id' => $shop->id,
+            'type' => $type,
+            'status' => $status,
+            'message' => $message,
+            'attempted_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+}
+
+==================================================
+FILE: app/Services/PayMongoGateway.php
+==================================================
+<?php
+
+namespace App\Services;
+
+use Illuminate\Support\Facades\Http;
+use RuntimeException;
+
+class PayMongoGateway
+{
+    public function checkout(string $reference, int $amountCentavos, string $description, string $successUrl, string $cancelUrl): array
+    {
+        $secret = config('services.paymongo.secret');
+        if (! $secret) {
+            throw new RuntimeException('PAYMONGO_SECRET_KEY is not configured.');
+        }
+
+        $response = Http::withBasicAuth($secret, '')
+            ->acceptJson()
+            ->post('https://api.paymongo.com/v1/checkout_sessions', [
+                'data' => [
+                    'attributes' => [
+                        'send_email_receipt' => false,
+                        'show_description' => true,
+                        'show_line_items' => true,
+                        'description' => $description,
+                        'line_items' => [[
+                            'currency' => 'PHP',
+                            'amount' => $amountCentavos,
+                            'name' => $description,
+                            'quantity' => 1,
+                        ]],
+                        'payment_method_types' => ['gcash', 'paymaya', 'card'],
+                        'success_url' => $successUrl,
+                        'cancel_url' => $cancelUrl,
+                        'reference_number' => $reference,
+                    ],
+                ],
+            ]);
+
+        if (! $response->successful()) {
+            throw new RuntimeException('PayMongo checkout creation failed: '.$response->body());
+        }
+
+        $data = $response->json('data');
+
+        return [
+            'provider_ref' => $data['id'] ?? null,
+            'checkout_url' => $data['attributes']['checkout_url'] ?? null,
+        ];
+    }
+
+    public function verifySignature(string $rawBody, ?string $signatureHeader): bool
+    {
+        $secret = config('services.paymongo.webhook_secret');
+        if (! $secret || ! $signatureHeader) {
+            return false;
+        }
+
+        $parts = collect(explode(',', $signatureHeader))
+            ->mapWithKeys(function ($part) {
+                [$key, $value] = array_pad(explode('=', $part, 2), 2, null);
+                return [$key => $value];
+            });
+
+        $timestamp = $parts->get('t');
+        $given = $parts->get('te') ?? $parts->get('v1') ?? $parts->get('li');
+        $payloads = $timestamp ? ["{$timestamp}.{$rawBody}", $rawBody] : [$rawBody];
+
+        foreach ($payloads as $payload) {
+            if ($given && hash_equals(hash_hmac('sha256', $payload, $secret), $given)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}
+
+==================================================
+FILE: app/Support/Setting.php
+==================================================
+<?php
+
+namespace App\Support;
+
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+
+class Setting
+{
+    public static function get(string $key, mixed $default = null): mixed
+    {
+        return Cache::remember("setting:{$key}", 3600, fn () =>
+            DB::table('system_settings')->where('key', $key)->value('value') ?? $default
+        );
+    }
+
+    public static function forget(string $key): void
+    {
+        Cache::forget("setting:{$key}");
     }
 }
 
@@ -2754,6 +4275,15 @@ FILE: config/services.php
 
 return [
 
+    'google' => [
+        'maps_key' => env('GOOGLE_MAPS_API_KEY'),
+    ],
+    'paymongo' => [
+        'secret' => env('PAYMONGO_SECRET_KEY'),
+        'public_key' => env('PAYMONGO_PUBLIC_KEY'),
+        'webhook_secret' => env('PAYMONGO_WEBHOOK_SECRET'),
+    ],
+
     /*
     |--------------------------------------------------------------------------
     | Third Party Services
@@ -3454,6 +4984,323 @@ return new class extends Migration
 };
 
 ==================================================
+FILE: database/migrations/2026_12_21_180012_create_countries_table.php
+==================================================
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('countries', function (Blueprint $table) {
+            $table->id();
+            $table->string('name', 100);
+            $table->string('iso_code', 2)->unique();
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('countries');
+    }
+};
+
+==================================================
+FILE: database/migrations/2026_12_21_180013_create_cities_table.php
+==================================================
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('cities', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('country_id')->constrained()->cascadeOnDelete();
+            $table->string('name', 100);
+            $table->timestamps();
+
+            $table->unique(['country_id', 'name']);
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('cities');
+    }
+};
+
+==================================================
+FILE: database/migrations/2026_12_21_180014_add_location_to_shops_table.php
+==================================================
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::table('shops', function (Blueprint $table) {
+            $table->foreignId('country_id')->nullable()->constrained()->nullOnDelete();
+            $table->foreignId('city_id')->nullable()->constrained()->nullOnDelete();
+            $table->string('formatted_address', 500)->nullable();
+            $table->decimal('latitude', 10, 7)->nullable();
+            $table->decimal('longitude', 10, 7)->nullable();
+
+            $table->index(['country_id', 'category_id']);
+            $table->index(['country_id', 'city_id']);
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::table('shops', function (Blueprint $table) {
+            $table->dropForeign(['country_id']);
+            $table->dropForeign(['city_id']);
+            $table->dropIndex(['country_id', 'category_id']);
+            $table->dropIndex(['country_id', 'city_id']);
+            $table->dropColumn(['country_id', 'city_id', 'formatted_address', 'latitude', 'longitude']);
+        });
+    }
+};
+
+==================================================
+FILE: database/migrations/2026_12_24_000001_create_billing_tables.php
+==================================================
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::table('users', function (Blueprint $table) {
+            $table->timestampTz('trial_used_at')->nullable();
+        });
+
+        Schema::create('plans', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->unsignedInteger('monthly_price_centavos');
+            $table->unsignedTinyInteger('yearly_discount_percent')->default(0);
+            $table->json('features')->default('[]');
+            $table->boolean('is_active')->default(true);
+            $table->timestampsTz();
+        });
+
+        Schema::create('subscriptions', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('shop_id')->unique()->constrained()->cascadeOnDelete();
+            $table->foreignId('plan_id')->nullable()->constrained()->nullOnDelete();
+            $table->timestampTz('trial_ends_at')->nullable();
+            $table->timestampTz('paid_until')->nullable();
+            $table->timestampsTz();
+        });
+
+        Schema::create('subscription_payments', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('shop_id')->constrained()->cascadeOnDelete();
+            $table->foreignId('plan_id')->constrained();
+            $table->unsignedInteger('amount_centavos');
+            $table->unsignedTinyInteger('months');
+            $table->string('gateway_ref')->unique();
+            $table->string('status', 20)->default('pending');
+            $table->timestampTz('paid_at')->nullable();
+            $table->timestampsTz();
+        });
+
+        Schema::create('system_settings', function (Blueprint $table) {
+            $table->id();
+            $table->string('key')->unique();
+            $table->text('value')->nullable();
+            $table->foreignId('updated_by')->nullable()->constrained('users')->nullOnDelete();
+            $table->timestampsTz();
+        });
+
+        Schema::create('shop_reminders', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('shop_id')->constrained()->cascadeOnDelete();
+            $table->string('type', 20);
+            $table->timestampTz('period_ends_at');
+            $table->timestampsTz();
+            $table->unique(['shop_id', 'type', 'period_ends_at']);
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('shop_reminders');
+        Schema::dropIfExists('system_settings');
+        Schema::dropIfExists('subscription_payments');
+        Schema::dropIfExists('subscriptions');
+        Schema::dropIfExists('plans');
+        Schema::table('users', function (Blueprint $table) {
+            $table->dropColumn('trial_used_at');
+        });
+    }
+};
+
+==================================================
+FILE: database/migrations/2026_12_25_000001_create_app_notifications_table.php
+==================================================
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('notifications', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('user_id')->constrained()->cascadeOnDelete();
+            $table->foreignId('shop_id')->nullable()->constrained()->nullOnDelete();
+            $table->string('type', 50);
+            $table->string('title');
+            $table->text('message');
+            $table->string('tab', 30)->nullable();
+            $table->boolean('is_read')->default(false);
+            $table->timestampTz('read_at')->nullable();
+            $table->timestampsTz();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('notifications');
+    }
+};
+
+==================================================
+FILE: database/migrations/2026_12_26_000001_create_shop_customers_table.php
+==================================================
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('shop_customers', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('shop_id')->constrained()->cascadeOnDelete();
+            $table->string('name');
+            $table->string('phone')->nullable();
+            $table->string('email')->nullable();
+            $table->string('link_token', 40)->unique();
+            $table->timestampTz('sent_at')->nullable();
+            $table->timestampTz('redirected_at')->nullable();
+            $table->timestampsTz();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('shop_customers');
+    }
+};
+
+==================================================
+FILE: database/migrations/2026_12_26_000002_add_notes_to_subscription_payments.php
+==================================================
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::table('subscription_payments', function (Blueprint $table) {
+            $table->text('notes')->nullable();
+            $table->unsignedTinyInteger('months')->nullable()->change();
+            $table->foreignId('plan_id')->nullable()->change();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::table('subscription_payments', function (Blueprint $table) {
+            $table->foreignId('plan_id')->nullable(false)->change();
+            $table->unsignedTinyInteger('months')->nullable(false)->change();
+            $table->dropColumn('notes');
+        });
+    }
+};
+
+==================================================
+FILE: database/migrations/2026_12_27_000001_add_platform_tables.php
+==================================================
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::table('subscription_payments', function (Blueprint $table) {
+            $table->string('gateway')->nullable()->after('gateway_ref');
+            $table->string('provider_ref')->nullable()->after('gateway');
+        });
+
+        Schema::create('google_fetch_logs', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('shop_id')->constrained()->cascadeOnDelete();
+            $table->string('type', 20);
+            $table->string('status', 20);
+            $table->text('message')->nullable();
+            $table->timestampTz('attempted_at');
+            $table->timestampsTz();
+        });
+
+        Schema::create('admin_actions', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('actor_id')->nullable()->constrained('users')->nullOnDelete();
+            $table->string('action_type', 50);
+            $table->string('target_type', 100)->nullable();
+            $table->unsignedBigInteger('target_id')->nullable();
+            $table->text('notes')->nullable();
+            $table->json('metadata')->nullable();
+            $table->timestampsTz();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('admin_actions');
+        Schema::dropIfExists('google_fetch_logs');
+        Schema::table('subscription_payments', function (Blueprint $table) {
+            $table->dropColumn(['gateway', 'provider_ref']);
+        });
+    }
+};
+
+==================================================
 FILE: database/seeders/DatabaseSeeder.php
 ==================================================
 <?php
@@ -3472,6 +5319,15 @@ class DatabaseSeeder extends Seeder
      */
     public function run(): void
     {
+        if (! \App\Models\Plan::where('is_active', true)->exists()) {
+            \App\Models\Plan::create([
+                'name' => 'Standard',
+                'monthly_price_centavos' => 99900,
+                'yearly_discount_percent' => 10,
+                'features' => ['analytics', 'reviews', 'customers', 'offers', 'locations'],
+                'is_active' => true,
+            ]);
+        }
         $this->call(ShopSeeder::class);
     }
 }
@@ -3712,6 +5568,340 @@ FILE: resources/views/about.blade.php
 </x-layouts::public>
 
 ==================================================
+FILE: resources/views/admin/analytics.blade.php
+==================================================
+<x-layouts::app :title="__('Admin Analytics')">
+    <div class="space-y-6">
+        <h1 class="text-3xl font-bold">Platform analytics</h1>
+        <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+            @foreach(['shops' => 'Shops', 'clients' => 'Clients', 'views' => 'Views', 'scans' => 'QR scans', 'redirects' => 'Redirects'] as $key => $label)
+                <div class="rounded-2xl border border-zinc-200 p-5 dark:border-white/10"><p class="text-sm text-zinc-500">{{ $label }}</p><p class="mt-2 text-3xl font-bold">{{ $counts[$key] }}</p></div>
+            @endforeach
+        </div>
+        <div class="grid gap-5 lg:grid-cols-2">
+            <section class="rounded-2xl border border-zinc-200 p-5 dark:border-white/10">
+                <h2 class="text-xl font-bold">Most active shops</h2>
+                <div class="mt-4 space-y-2">
+                    @foreach($mostActive as $shop)<div class="flex justify-between rounded-lg bg-zinc-50 px-3 py-2 dark:bg-[#09130f]"><span>{{ $shop->name }}</span><span class="text-zinc-500">{{ $shop->events_count }} events</span></div>@endforeach
+                </div>
+            </section>
+            <section class="rounded-2xl border border-zinc-200 p-5 dark:border-white/10">
+                <h2 class="text-xl font-bold">Rating distribution</h2>
+                <div class="mt-4 space-y-2">
+                    @foreach($ratingDistribution as $rating => $count)<div class="flex justify-between rounded-lg bg-zinc-50 px-3 py-2 dark:bg-[#09130f]"><span>{{ $rating }} ★</span><span>{{ $count }}</span></div>@endforeach
+                </div>
+            </section>
+        </div>
+    </div>
+</x-layouts::app>
+
+==================================================
+FILE: resources/views/admin/dashboard.blade.php
+==================================================
+<x-layouts::app :title="__('Admin Dashboard')">
+    <div class="space-y-6">
+        <div>
+            <p class="text-sm font-semibold uppercase tracking-[0.18em] text-amber-500">Administration</p>
+            <h1 class="mt-1 text-3xl font-bold">Admin Dashboard</h1>
+            <p class="mt-1 text-sm text-zinc-500">Platform, billing, and subscription overview.</p>
+        </div>
+
+        <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            @foreach([
+                'shops' => ['All shops', 'building-storefront'],
+                'active_subscriptions' => ['Active subscriptions', 'bolt'],
+                'subscriptions' => ['Subscription rows', 'credit-card'],
+                'plans' => ['Plans', 'rectangle-stack'],
+                'pending_payments' => ['Pending payments', 'clock'],
+                'paid_payments' => ['Paid payments', 'check-circle'],
+            ] as $key => [$label, $icon])
+                <div class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
+                    <div class="flex items-center justify-between">
+                        <p class="text-sm text-zinc-500">{{ $label }}</p>
+                        <flux:icon :icon="$icon" class="size-5 text-amber-500" />
+                    </div>
+                    <p class="mt-3 text-4xl font-bold">{{ $counts[$key] }}</p>
+                </div>
+            @endforeach
+        </div>
+
+        <div class="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
+            <section class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-xl font-bold">Recent payments</h2>
+                    <a href="{{ route('admin.payments') }}" class="text-sm text-emerald-500">View all</a>
+                </div>
+                <div class="mt-4 space-y-3">
+                    @forelse($recentPayments as $payment)
+                        <div class="flex items-center justify-between rounded-xl border border-zinc-200 p-4 dark:border-white/10">
+                            <div>
+                                <p class="font-semibold">{{ $payment->shop?->name ?? 'Unknown shop' }}</p>
+                                <p class="mt-1 text-xs text-zinc-500">{{ $payment->plan?->name ?? 'Plan' }} · {{ $payment->gateway_ref }}</p>
+                            </div>
+                            <div class="text-right">
+                                <p class="font-semibold">₱{{ number_format($payment->amount_centavos / 100, 2) }}</p>
+                                <p class="mt-1 text-xs capitalize text-zinc-500">{{ $payment->status }}</p>
+                            </div>
+                        </div>
+                    @empty
+                        <p class="rounded-xl bg-zinc-50 p-5 text-sm text-zinc-500 dark:bg-[#09130f]">No payments yet.</p>
+                    @endforelse
+                </div>
+            </section>
+
+            <section class="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-5">
+                <h2 class="text-lg font-bold">Quick admin</h2>
+                <div class="mt-4 space-y-2">
+                    <a href="{{ route('admin.settings') }}" class="block rounded-lg border border-amber-500/30 bg-white/70 px-3 py-2 text-sm dark:bg-[#0E241B]/70">System Settings</a>
+                    <a href="{{ route('admin.plans') }}" class="block rounded-lg border border-amber-500/30 bg-white/70 px-3 py-2 text-sm dark:bg-[#0E241B]/70">Manage Plans</a>
+                    <a href="{{ route('admin.subscriptions') }}" class="block rounded-lg border border-amber-500/30 bg-white/70 px-3 py-2 text-sm dark:bg-[#0E241B]/70">Subscriptions</a>
+                </div>
+            </section>
+        </div>
+    </div>
+</x-layouts::app>
+
+==================================================
+FILE: resources/views/admin/payments.blade.php
+==================================================
+<x-layouts::app :title="__('Admin Payments')">
+    <h1 class="text-3xl font-bold">Payments</h1>
+    <div class="mt-5 space-y-3">
+        @foreach($payments as $payment)
+            <div class="rounded-xl border border-zinc-200 p-4 dark:border-white/10">
+                <div class="font-semibold">{{ $payment->shop->name }} — {{ ucfirst($payment->status) }} — ₱{{ number_format($payment->amount_centavos / 100, 2) }}</div>
+                <div class="break-all text-sm text-zinc-500">{{ $payment->gateway_ref }} · {{ $payment->paid_at?->toDayDateTimeString() ?? 'Not paid' }}</div>
+                @if(str_starts_with($payment->gateway_ref, 'admin:'))
+                    <div class="mt-2 rounded-lg bg-amber-500/10 px-3 py-2 text-sm"><span class="font-semibold text-amber-500">Admin grant</span>{{ $payment->notes ? ' — '.$payment->notes : '' }}</div>
+                @endif
+            </div>
+        @endforeach
+        {{ $payments->links() }}
+    </div>
+</x-layouts::app>
+
+==================================================
+FILE: resources/views/admin/plans.blade.php
+==================================================
+<x-layouts::app :title="__('Admin Plans')">
+    @php($input = 'rounded-lg border border-zinc-300 px-3 py-2 dark:border-white/15 dark:bg-[#09130f]')
+
+    <div class="space-y-6">
+        <h1 class="text-3xl font-bold">Plans</h1>
+
+        @if(session('status'))
+            <div class="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm">{{ session('status') }}</div>
+        @endif
+
+        <div class="grid gap-4 lg:grid-cols-2">
+            @foreach($plans as $plan)
+                <details class="rounded-2xl border border-zinc-200 bg-white dark:border-white/10 dark:bg-[#0E241B]">
+                    <summary class="cursor-pointer list-none p-5">
+                        <div class="flex items-start justify-between gap-3">
+                            <div>
+                                <div class="font-semibold">{{ $plan->name }}</div>
+                                <div class="mt-1 text-sm text-zinc-500">
+                                    ₱{{ number_format($plan->monthly_price_centavos / 100, 2) }}/month
+                                    · {{ $plan->yearly_discount_percent }}% yearly discount
+                                </div>
+                            </div>
+                            <span class="rounded-full px-2.5 py-1 text-xs font-semibold {{ $plan->is_active ? 'bg-emerald-500/15 text-emerald-500' : 'bg-zinc-500/15 text-zinc-500' }}">
+                                {{ $plan->is_active ? 'Active' : 'Inactive' }}
+                            </span>
+                        </div>
+                        <div class="mt-3 text-xs text-zinc-500">{{ implode(', ', $plan->features ?: []) ?: 'No features' }}</div>
+                    </summary>
+
+                    <form method="POST" action="{{ route('admin.plans.update', $plan) }}" class="grid gap-3 border-t border-zinc-200 p-5 md:grid-cols-2 dark:border-white/10">
+                        @csrf
+                        @method('PUT')
+                        <label class="text-sm font-medium">Plan name
+                            <input name="name" required value="{{ $plan->name }}" class="{{ $input }} mt-1 block w-full">
+                        </label>
+                        <label class="text-sm font-medium">Monthly price (centavos)
+                            <input name="monthly_price_centavos" required type="number" min="0" value="{{ $plan->monthly_price_centavos }}" class="{{ $input }} mt-1 block w-full">
+                        </label>
+                        <label class="text-sm font-medium">Yearly discount (%)
+                            <input name="yearly_discount_percent" required type="number" min="0" max="100" value="{{ $plan->yearly_discount_percent }}" class="{{ $input }} mt-1 block w-full">
+                        </label>
+                        <label class="flex items-center gap-2 text-sm font-medium md:self-end">
+                            <input type="checkbox" name="is_active" value="1" @checked($plan->is_active)> Active
+                        </label>
+                        <fieldset class="md:col-span-2">
+                            <legend class="mb-2 text-sm font-medium">Features</legend>
+                            <div class="flex flex-wrap gap-4">
+                                @foreach($features as $feature)
+                                    <label class="flex items-center gap-2 text-sm">
+                                        <input type="checkbox" name="features[]" value="{{ $feature->value }}" @checked(in_array($feature->value, $plan->features ?: [], true))>
+                                        {{ $feature->value }}
+                                    </label>
+                                @endforeach
+                            </div>
+                        </fieldset>
+                        <button class="rounded-lg bg-emerald-700 px-4 py-2 font-semibold text-white md:col-span-2">Save changes</button>
+                    </form>
+                </details>
+            @endforeach
+        </div>
+
+        <form method="POST" action="{{ route('admin.plans.store') }}" class="grid gap-3 rounded-2xl border border-zinc-200 p-5 md:grid-cols-2 dark:border-white/10">
+            @csrf
+            <h2 class="text-xl font-bold md:col-span-2">Create plan</h2>
+            <input name="name" required placeholder="Plan name" class="{{ $input }}">
+            <input name="monthly_price_centavos" required type="number" min="0" placeholder="Monthly price in centavos" class="{{ $input }}">
+            <input name="yearly_discount_percent" required type="number" min="0" max="100" value="0" class="{{ $input }}">
+            <label class="flex items-center gap-2"><input type="checkbox" name="is_active" value="1" checked> Active</label>
+            <fieldset class="md:col-span-2">
+                <legend class="mb-2 text-sm font-medium">Features</legend>
+                <div class="flex flex-wrap gap-4">
+                    @foreach($features as $feature)
+                        <label class="flex items-center gap-2"><input type="checkbox" name="features[]" value="{{ $feature->value }}"> {{ $feature->value }}</label>
+                    @endforeach
+                </div>
+            </fieldset>
+            <button class="rounded-lg bg-emerald-700 px-4 py-2 font-semibold text-white md:col-span-2">Create plan</button>
+        </form>
+    </div>
+</x-layouts::app>
+
+==================================================
+FILE: resources/views/admin/settings.blade.php
+==================================================
+<x-layouts::app :title="__('Admin Settings')">
+    <div class="mx-auto max-w-3xl space-y-5">
+        <h1 class="text-3xl font-bold">System settings</h1>
+        <form method="POST" action="{{ route('admin.settings.update') }}" class="space-y-4 rounded-2xl border border-zinc-200 p-5 dark:border-white/10">
+            @csrf
+            @foreach(['trial_days','qr_grace_days','reminder_upcoming_days','reminder_window_days'] as $key)
+                <label class="block text-sm font-medium">{{ str_replace('_', ' ', ucfirst($key)) }}
+                    <input name="{{ $key }}" type="number" min="0" value="{{ $settings[$key] }}" class="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 dark:border-white/15 dark:bg-[#09130f]">
+                </label>
+            @endforeach
+            <label class="block text-sm font-medium">Trial plan
+                <select name="trial_plan_id" class="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 dark:border-white/15 dark:bg-[#09130f]">
+                    <option value="">None</option>
+                    @foreach($plans as $plan)<option value="{{ $plan->id }}" @selected((string) $settings['trial_plan_id'] === (string) $plan->id)>{{ $plan->name }}</option>@endforeach
+                </select>
+            </label>
+            <button class="rounded-lg bg-emerald-700 px-4 py-2 font-semibold text-white">Save settings</button>
+        </form>
+    </div>
+</x-layouts::app>
+
+==================================================
+FILE: resources/views/admin/shops.blade.php
+==================================================
+<x-layouts::app :title="__('Admin Shops')">
+    <h1 class="text-3xl font-bold">Shops</h1>
+    <div class="mt-5 space-y-3">
+        @foreach($shops as $shop)
+            <div class="rounded-xl border border-zinc-200 p-4 dark:border-white/10">
+                <div class="font-semibold">{{ $shop->name }}</div>
+                <div class="text-sm text-zinc-500">Owner: {{ $shop->owner->email }} · Status: {{ $shop->status }} · Subscription: {{ $shop->subscription?->isActive() ? 'Active' : 'Inactive' }}</div>
+                <form method="POST" action="{{ route('admin.shops.status', $shop) }}" class="mt-3 flex items-center gap-2">
+                    @csrf
+                    <select name="status" class="rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-white/15 dark:bg-[#09130f]">
+                        @foreach(['draft' => 'Draft', 'active' => 'Active', 'suspended' => 'Suspended'] as $value => $label)
+                            <option value="{{ $value }}" @selected($shop->status === $value)>{{ $label }}</option>
+                        @endforeach
+                    </select>
+                    <button class="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white">Apply</button>
+                </form>
+            </div>
+        @endforeach
+        {{ $shops->links() }}
+    </div>
+</x-layouts::app>
+
+==================================================
+FILE: resources/views/admin/subscriptions.blade.php
+==================================================
+<x-layouts::app :title="__('Admin Subscriptions')">
+    <h1 class="text-3xl font-bold">Subscriptions</h1>
+    <div class="mt-5 space-y-3">
+        @foreach($subscriptions as $subscription)
+            @php($shop = $subscription->shop)
+            <div class="rounded-xl border border-zinc-200 p-5 dark:border-white/10">
+                <p class="font-bold">{{ $shop->name }} — {{ $subscription->plan?->name ?? 'Trial' }}</p>
+                <p class="text-sm text-zinc-500">Owner: {{ $shop->owner->email }} · Ends: {{ $subscription->endsAt()?->toDayDateTimeString() ?? '—' }}</p>
+
+                <form method="POST" action="{{ route('admin.shops.subscription', $shop) }}" class="mt-4 flex flex-wrap items-end gap-3">
+                    @csrf
+                    <label class="text-sm">Plan
+                        <select name="plan_id" class="mt-1 block rounded-lg border border-zinc-300 px-3 py-2 dark:border-white/15 dark:bg-[#0A120E]">
+                            <option value="">Keep current</option>
+                            @foreach($plans as $plan)
+                                <option value="{{ $plan->id }}">{{ $plan->name }}</option>
+                            @endforeach
+                        </select>
+                    </label>
+                    <label class="text-sm">Days (max 7)
+                        <input type="number" name="days" value="7" min="1" max="7" required class="mt-1 block w-20 rounded-lg border border-zinc-300 px-3 py-2 dark:border-white/15 dark:bg-[#0A120E]">
+                    </label>
+                    <label class="min-w-[200px] flex-1 text-sm">Comment (optional)
+                        <input name="comment" maxlength="255" placeholder="e.g. testing, support follow-up" class="mt-1 block w-full rounded-lg border border-zinc-300 px-3 py-2 dark:border-white/15 dark:bg-[#0A120E]">
+                    </label>
+                    <button class="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white">Grant</button>
+                </form>
+            </div>
+        @endforeach
+        {{ $subscriptions->links() }}
+    </div>
+</x-layouts::app>
+
+==================================================
+FILE: resources/views/billing/show.blade.php
+==================================================
+<x-layouts::app :title="__('Billing')">
+    <div class="mx-auto w-full max-w-4xl space-y-6">
+        <div>
+            <h1 class="text-3xl font-bold">Billing for {{ $shop->name }}</h1>
+            <p class="mt-1 text-sm text-zinc-500">Manage the subscription for this shop.</p>
+        </div>
+
+        @if(session('status'))
+            <div class="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm">{{ session('status') }}</div>
+        @endif
+
+        @php($subscription = $shop->subscription)
+        <section class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
+            <h2 class="text-xl font-bold">Current status</h2>
+            <dl class="mt-4 grid gap-4 sm:grid-cols-3">
+                <div><dt class="text-sm text-zinc-500">Status</dt><dd class="mt-1 font-semibold">{{ $subscription?->isActive() ? 'Active' : ($shop->status === 'suspended' ? 'Suspended' : 'Expired') }}</dd></div>
+                <div><dt class="text-sm text-zinc-500">Ends at</dt><dd class="mt-1 font-semibold">{{ $subscription?->endsAt()?->toDayDateTimeString() ?? 'No subscription' }}</dd></div>
+                <div><dt class="text-sm text-zinc-500">QR grace</dt><dd class="mt-1 font-semibold">{{ $subscription ? ($subscription->qrWorks() ? 'Available' : 'Ended') : 'N/A' }}</dd></div>
+            </dl>
+        </section>
+
+        <section class="space-y-4">
+            <h2 class="text-xl font-bold">Choose a plan</h2>
+            @foreach($plans as $plan)
+                <div class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
+                    <div class="flex flex-wrap items-center justify-between gap-4">
+                        <div>
+                            <h3 class="font-bold">{{ $plan->name }}</h3>
+                            <p class="text-sm text-zinc-500">₱{{ number_format($plan->monthly_price_centavos / 100, 2) }} / month</p>
+                            @if($plan->yearly_discount_percent)
+                                <p class="text-sm text-emerald-500">{{ $plan->yearly_discount_percent }}% yearly discount</p>
+                            @endif
+                        </div>
+                        <form method="POST" action="{{ route('dashboard.shops.billing.extend', $shop) }}" class="flex gap-2">
+                            @csrf
+                            <input type="hidden" name="plan_id" value="{{ $plan->id }}">
+                            <select name="months" class="rounded-lg border border-zinc-300 px-3 py-2 dark:border-white/15 dark:bg-[#09130f]">
+                                <option value="1">1 month</option>
+                                <option value="12">12 months</option>
+                            </select>
+                            <button class="rounded-lg bg-emerald-700 px-4 py-2 font-semibold text-white">Extend</button>
+                        </form>
+                    </div>
+                </div>
+            @endforeach
+        </section>
+    </div>
+</x-layouts::app>
+
+==================================================
 FILE: resources/views/components/app-logo.blade.php
 ==================================================
 @props([
@@ -3719,15 +5909,15 @@ FILE: resources/views/components/app-logo.blade.php
 ])
 
 @if($sidebar)
-    <flux:sidebar.brand :name="config('app.name', 'Laravel')" {{ $attributes }}>
-        <x-slot name="logo" class="flex aspect-square size-8 items-center justify-center rounded-md bg-accent-content text-accent-foreground">
-            <x-app-logo-icon class="size-5 fill-current text-white dark:text-black" />
+    <flux:sidebar.brand :name="'Growable'" {{ $attributes }}>
+        <x-slot name="logo" class="flex aspect-square size-8 items-center justify-center">
+            <img src="{{ asset('growable-no-background.svg') }}" alt="" class="size-8 object-contain">
         </x-slot>
     </flux:sidebar.brand>
 @else
-    <flux:brand :name="config('app.name', 'Laravel')" {{ $attributes }}>
-        <x-slot name="logo" class="flex aspect-square size-8 items-center justify-center rounded-md bg-accent-content text-accent-foreground">
-            <x-app-logo-icon class="size-5 fill-current text-white dark:text-black" />
+    <flux:brand :name="'Growable'" {{ $attributes }}>
+        <x-slot name="logo" class="flex aspect-square size-8 items-center justify-center">
+            <img src="{{ asset('growable-no-background.svg') }}" alt="" class="size-8 object-contain">
         </x-slot>
     </flux:brand>
 @endif
@@ -3794,9 +5984,13 @@ FILE: resources/views/components/desktop-user-menu.blade.php
         </div>
         <flux:menu.separator />
         <flux:menu.radio.group>
+            @include('partials.theme-toggle')
             <flux:menu.item :href="route('profile.edit')" icon="cog" wire:navigate>
                 {{ __('Settings') }}
             </flux:menu.item>
+        </flux:menu.radio.group>
+        <flux:menu.separator />
+        <flux:menu.radio.group>
             <form method="POST" action="{{ route('logout') }}" class="w-full">
                 @csrf
                 <flux:menu.item
@@ -4054,6 +6248,73 @@ FILE: resources/views/components/settings/layout.blade.php
 </div>
 
 ==================================================
+FILE: resources/views/dashboard/billing.blade.php
+==================================================
+<x-layouts::app :title="__('Billing & Pricing')">
+    <div class="space-y-6">
+        <div>
+            <h1 class="text-3xl font-bold">Billing & Pricing</h1>
+            <p class="mt-1 text-sm text-zinc-500">Manage subscriptions across every shop you own.</p>
+        </div>
+
+        <section class="space-y-3">
+            @forelse($shops as $shop)
+                @php($subscription = $shop->subscription)
+                <div class="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
+                    <div>
+                        <p class="font-bold">{{ $shop->name }}</p>
+                        <p class="mt-1 text-sm text-zinc-500">{{ $subscription?->isActive() ? 'Active' : 'Inactive' }} · {{ $subscription?->endsAt()?->diffForHumans(now(), ['parts' => 2]) ?? 'No subscription' }}</p>
+                    </div>
+                    <a href="{{ route('dashboard.shops.billing', $shop) }}" class="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white">Manage</a>
+                </div>
+            @empty
+                <div class="rounded-2xl border border-zinc-200 p-8 text-center text-sm text-zinc-500 dark:border-white/10">No shops yet.</div>
+            @endforelse
+        </section>
+
+        <section class="space-y-4">
+            <h2 class="text-2xl font-bold">Plans & Pricing</h2>
+            <div class="grid gap-4 lg:grid-cols-3">
+                @foreach($plans as $plan)
+                    <article class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
+                        <h3 class="text-xl font-bold">{{ $plan->name }}</h3>
+                        <p class="mt-2 text-2xl font-bold">₱{{ number_format($plan->monthly_price_centavos / 100, 2) }}<span class="text-sm font-normal text-zinc-500"> / month</span></p>
+                        @if($plan->yearly_discount_percent)
+                            <p class="mt-1 text-sm text-emerald-500">{{ $plan->yearly_discount_percent }}% yearly discount</p>
+                        @endif
+                        @if($shops->isNotEmpty())
+                            <form method="POST" class="mt-5 account-plan-form space-y-2" data-plan-id="{{ $plan->id }}">
+                                @csrf
+                                <input type="hidden" name="plan_id" value="{{ $plan->id }}">
+                                <select name="shop_id" required class="w-full rounded-lg border border-zinc-300 px-3 py-2 dark:border-white/15 dark:bg-[#09130f]">
+                                    @foreach($shops as $shop)<option value="{{ $shop->id }}">{{ $shop->name }}</option>@endforeach
+                                </select>
+                                <select name="months" class="w-full rounded-lg border border-zinc-300 px-3 py-2 dark:border-white/15 dark:bg-[#09130f]">
+                                    <option value="1">1 month</option>
+                                    <option value="12">12 months</option>
+                                </select>
+                                <button class="w-full rounded-lg bg-emerald-700 px-4 py-2 font-semibold text-white">Choose plan</button>
+                            </form>
+                        @endif
+                    </article>
+                @endforeach
+            </div>
+        </section>
+    </div>
+
+    <script>
+        document.querySelectorAll('.account-plan-form').forEach((form) => {
+            form.addEventListener('submit', (event) => {
+                event.preventDefault();
+                const shopId = form.elements.shop_id.value;
+                form.action = `/dashboard/shops/${shopId}/billing/extend`;
+                form.submit();
+            });
+        });
+    </script>
+</x-layouts::app>
+
+==================================================
 FILE: resources/views/dashboard.blade.php
 ==================================================
 <x-layouts::app :title="__('Dashboard')">
@@ -4072,36 +6333,101 @@ FILE: resources/views/dashboard.blade.php
             <div class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]"><p class="text-sm text-zinc-500">Profile views</p><p class="mt-2 text-4xl font-bold">{{ $stats['views'] }}</p></div>
             <div class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]"><p class="text-sm text-zinc-500">Google redirects</p><p class="mt-2 text-4xl font-bold">{{ $stats['redirects'] }}</p></div>
         </div>
+    </div>
+</x-layouts::app>
 
-        <div class="grid gap-6 lg:grid-cols-[1fr_340px]">
-            <section class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
-                <div class="flex items-center justify-between"><h2 class="text-xl font-bold">Your shops</h2></div>
-                <div class="mt-5 space-y-3">
-                    @forelse($shops as $shop)
-                        <a href="{{ route('shops.show', $shop) }}" class="flex items-center justify-between rounded-xl border border-zinc-200 p-4 hover:border-zinc-400 dark:border-white/10 dark:hover:border-white/25">
-                            <div><p class="font-bold">{{ $shop->name }}</p><p class="mt-1 text-sm text-zinc-500">{{ $shop->category->name }} · {{ ucfirst($shop->status) }}</p></div>
-                            <span class="rounded-full bg-zinc-100 px-3 py-1 text-sm font-bold dark:bg-[#143628]">{{ number_format((float) ($shop->latestRating?->rating ?? 0), 1) }} ★</span>
-                        </a>
-                    @empty
-                        <div class="rounded-xl bg-zinc-50 px-5 py-10 text-center text-sm text-zinc-500 dark:bg-[#0A120E]">Create your first shop to get started.</div>
-                    @endforelse
-                </div>
-            </section>
+==================================================
+FILE: resources/views/dashboard/help.blade.php
+==================================================
+<x-layouts::app :title="__('Help & Support')">
+    <div class="mx-auto w-full max-w-4xl space-y-5">
+        <div>
+            <h1 class="text-3xl font-bold">Help & Support</h1>
+            <p class="mt-1 text-sm text-zinc-500">Find quick answers or contact our team.</p>
+        </div>
 
-            <section class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
-                <h2 class="text-xl font-bold">Create a shop</h2>
-                <form method="POST" action="{{ route('dashboard.shops.store') }}" class="mt-5 space-y-4">
-                    @csrf
-                    <div><label class="mb-1 block text-sm font-medium" for="name">Shop name</label><input id="name" name="name" value="{{ old('name') }}" required class="w-full rounded-lg border border-zinc-300 px-3 py-2.5 dark:border-white/15 dark:bg-[#0A120E]"></div>
-                    <div><label class="mb-1 block text-sm font-medium" for="category_id">Category</label><select id="category_id" name="category_id" required class="w-full rounded-lg border border-zinc-300 px-3 py-2.5 dark:border-white/15 dark:bg-[#0A120E]"><option value="">Choose category</option>@foreach($categories as $category)<option value="{{ $category->id }}">{{ $category->name }}</option>@endforeach</select></div>
-                    <div><label class="mb-1 block text-sm font-medium" for="address">Address</label><input id="address" name="address" value="{{ old('address') }}" class="w-full rounded-lg border border-zinc-300 px-3 py-2.5 dark:border-white/15 dark:bg-[#0A120E]"></div>
-                    <div><label class="mb-1 block text-sm font-medium" for="description">Description</label><textarea id="description" name="description" rows="3" class="w-full rounded-lg border border-zinc-300 px-3 py-2.5 dark:border-white/15 dark:bg-[#0A120E]">{{ old('description') }}</textarea></div>
-                    <button class="w-full rounded-lg bg-[#19312a] px-4 py-3 font-bold text-white">Create shop</button>
-                </form>
-            </section>
+        <section class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
+            <h2 class="text-xl font-bold">Frequently asked questions</h2>
+            <div class="mt-4 space-y-4 text-sm">
+                <div><p class="font-semibold">How do I publish a shop?</p><p class="mt-1 text-zinc-500">Open the shop, complete its page setup, then use Publish or change it to active in shop settings.</p></div>
+                <div><p class="font-semibold">How does a trial work?</p><p class="mt-1 text-zinc-500">A trial is granted when a shop is first published, subject to the trial already used by the account.</p></div>
+                <div><p class="font-semibold">Where do I manage billing?</p><p class="mt-1 text-zinc-500">Use Billing & Pricing to see all shops and manage a specific subscription.</p></div>
+            </div>
+        </section>
+
+        <section class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
+            <h2 class="text-xl font-bold">Contact support</h2>
+            <p class="mt-2 text-sm text-zinc-500">Email <a class="text-emerald-500" href="mailto:support@reviewboost.app">support@reviewboost.app</a> and include the shop name and a description of the issue.</p>
+        </section>
+    </div>
+</x-layouts::app>
+
+==================================================
+FILE: resources/views/dashboard/inbox.blade.php
+==================================================
+<x-layouts::app :title="__('Inbox')">
+    <div class="mx-auto w-full max-w-4xl space-y-5">
+        <div>
+            <h1 class="text-3xl font-bold">Inbox</h1>
+            <p class="mt-1 text-sm text-zinc-500">Updates about your shops and account.</p>
+        </div>
+
+        <div class="space-y-3">
+            @forelse($notifications as $notification)
+                <a href="{{ route('dashboard.inbox.open', $notification) }}" class="flex items-start gap-3 rounded-2xl border border-zinc-200 bg-white p-4 dark:border-white/10 dark:bg-[#0E241B]">
+                    <span class="mt-1 size-2.5 shrink-0 rounded-full {{ $notification->is_read ? 'bg-zinc-300 dark:bg-zinc-600' : 'bg-emerald-500' }}"></span>
+                    <div class="min-w-0">
+                        <p class="font-semibold">{{ $notification->title }}</p>
+                        <p class="mt-1 text-sm text-zinc-500">{{ $notification->message }}</p>
+                        <p class="mt-2 text-xs text-zinc-400">{{ $notification->created_at->diffForHumans() }}</p>
+                    </div>
+                </a>
+            @empty
+                <div class="rounded-2xl border border-zinc-200 p-8 text-center text-sm text-zinc-500 dark:border-white/10">No notifications yet.</div>
+            @endforelse
         </div>
     </div>
 </x-layouts::app>
+
+==================================================
+FILE: resources/views/errors/403.blade.php
+==================================================
+<!DOCTYPE html>
+<html lang="{{ str_replace('_', '-', app()->getLocale()) }}" class="dark">
+    <head>
+        @include('partials.head', ['title' => 'Forbidden'])
+    </head>
+    <body class="min-h-screen bg-zinc-50 text-zinc-900 antialiased dark:bg-[#0A120E] dark:text-zinc-100">
+        <main class="flex min-h-screen items-center justify-center px-6 py-12">
+            <section class="w-full max-w-lg text-center">
+                <div class="mx-auto flex size-16 items-center justify-center rounded-2xl bg-red-500/10 text-red-500">
+                    <flux:icon icon="lock-closed" class="size-8" />
+                </div>
+                <p class="mt-6 text-sm font-semibold uppercase tracking-[0.2em] text-emerald-600 dark:text-emerald-400">403 Forbidden</p>
+                <h1 class="mt-2 text-3xl font-bold">You don't have access to this page</h1>
+                <p class="mt-3 text-sm leading-6 text-zinc-500 dark:text-zinc-400">
+                    This area is restricted. If you believe you should have access, contact an administrator.
+                </p>
+
+                <div class="mt-7 flex flex-wrap justify-center gap-3">
+                    <a href="{{ url()->previous() }}" class="rounded-lg border border-zinc-300 px-4 py-2.5 text-sm font-semibold hover:bg-zinc-100 dark:border-white/15 dark:hover:bg-white/5">
+                        Go back
+                    </a>
+                    @auth
+                        <a href="{{ route('dashboard') }}" class="rounded-lg bg-[#19312a] px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800">
+                            Dashboard
+                        </a>
+                    @else
+                        <a href="{{ route('login') }}" class="rounded-lg bg-[#19312a] px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800">
+                            Sign in
+                        </a>
+                    @endauth
+                </div>
+            </section>
+        </main>
+        @fluxScripts
+    </body>
+</html>
 
 ==================================================
 FILE: resources/views/flux/icon/book-open-text.blade.php
@@ -4358,9 +6684,9 @@ FILE: resources/views/flux/navlist/group.blade.php
 FILE: resources/views/layouts/app.blade.php
 ==================================================
 <x-layouts::app.sidebar :title="$title ?? null">
-    <flux:main>
-        {{ $slot }}
-    </flux:main>
+    <flux:main class="pt-0 lg:pt-0">
+    {{ $slot }}
+</flux:main>
 </x-layouts::app.sidebar>
 
 ==================================================
@@ -4372,16 +6698,31 @@ FILE: resources/views/layouts/app/header.blade.php
         @include('partials.head')
     </head>
     <body class="min-h-screen bg-white text-zinc-900 dark:bg-[#0A120E] dark:text-zinc-100">
+        @php
+            $breadcrumbs = [['label' => 'Dashboard', 'href' => request()->routeIs('dashboard') ? null : route('dashboard')]];
+
+            if (request()->routeIs('dashboard.shops*')) {
+                $breadcrumbs[] = ['label' => 'My Shops', 'href' => request()->routeIs('dashboard.shops') ? null : route('dashboard.shops')];
+            } elseif (request()->routeIs('dashboard.reviews')) {
+                $breadcrumbs[] = ['label' => 'Reviews', 'href' => null];
+            } elseif (request()->routeIs('dashboard.analytics')) {
+                $breadcrumbs[] = ['label' => 'Analytics', 'href' => null];
+            }
+
+            if (request()->routeIs('dashboard.shops.edit')) {
+                $breadcrumbs[] = ['label' => $shop->name ?? 'Edit shop', 'href' => null];
+            }
+        @endphp
         <flux:header container class="border-b border-zinc-200 bg-zinc-50 dark:border-white/10 dark:bg-[#0E241B]">
             <flux:sidebar.toggle class="lg:hidden mr-2" icon="bars-2" inset="left" />
 
             <x-app-logo href="{{ route('dashboard') }}" wire:navigate />
 
-            <flux:navbar class="-mb-px max-lg:hidden">
-                <flux:navbar.item icon="layout-grid" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>
-                    {{ __('Dashboard') }}
-                </flux:navbar.item>
-            </flux:navbar>
+            <flux:breadcrumbs class="ms-4 max-w-full">
+                @foreach($breadcrumbs as $breadcrumb)
+                    <flux:breadcrumbs.item :href="$breadcrumb['href']">{{ $breadcrumb['label'] }}</flux:breadcrumbs.item>
+                @endforeach
+            </flux:breadcrumbs>
 
             <flux:spacer />
 
@@ -4461,6 +6802,35 @@ FILE: resources/views/layouts/app/sidebar.blade.php
         @include('partials.head')
     </head>
     <body class="min-h-screen bg-white dark:bg-zinc-800">
+        @php
+            $sidebarShops = auth()->check()
+                ? auth()->user()->shops()->latest()->get(['id', 'name'])
+                : collect();
+            $sidebarUnreadNotifications = auth()->check()
+                ? \App\Models\AppNotification::where('user_id', auth()->id())->where('is_read', false)->count()
+                : 0;
+
+            $breadcrumbs = [['label' => 'Dashboard', 'href' => request()->routeIs('dashboard') ? null : route('dashboard')]];
+
+            if (request()->routeIs('dashboard.shops*')) {
+                $breadcrumbs[] = ['label' => 'My Shops', 'href' => request()->routeIs('dashboard.shops') ? null : route('dashboard.shops')];
+                if (request()->routeIs('dashboard.shops.create')) {
+                    $breadcrumbs[] = ['label' => 'Add Shop', 'href' => null];
+                }
+            } elseif (request()->routeIs('dashboard.reviews')) {
+                $breadcrumbs[] = ['label' => 'Reviews', 'href' => null];
+            } elseif (request()->routeIs('dashboard.analytics')) {
+                $breadcrumbs[] = ['label' => 'Analytics', 'href' => null];
+            }
+
+            if (request()->routeIs('dashboard.shops.edit')) {
+                $breadcrumbs[] = ['label' => $shop->name ?? 'Edit shop', 'href' => null];
+            }
+
+            if (request()->routeIs('dashboard') && count($breadcrumbs) === 1) {
+                $breadcrumbs[0]['href'] = null;
+            }
+        @endphp
         <flux:sidebar sticky collapsible class="border-e border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900">
             <flux:sidebar.header>
                 <x-app-logo :sidebar="true" href="{{ route('dashboard') }}" wire:navigate />
@@ -4468,35 +6838,104 @@ FILE: resources/views/layouts/app/sidebar.blade.php
             </flux:sidebar.header>
 
             <flux:sidebar.nav>
-                <flux:sidebar.group :heading="__('Platform')" class="grid">
-                    <flux:sidebar.item icon="home" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>
-                        {{ __('Dashboard') }}
-                    </flux:sidebar.item>
+                <flux:sidebar.item icon="home" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>
+                    {{ __('Dashboard') }}
+                </flux:sidebar.item>
+                <flux:sidebar.item
+                    icon="envelope"
+                    :href="route('dashboard.inbox')"
+                    :current="request()->routeIs('dashboard.inbox*')"
+                    :badge="$sidebarUnreadNotifications ?: null"
+                    wire:navigate
+                >
+                    Inbox
+                </flux:sidebar.item>
+                <flux:sidebar.group expandable :expanded="false" icon="building-storefront" heading="My Shops" class="grid">
+                    @foreach($sidebarShops as $sidebarShop)
+                        <flux:sidebar.item
+                            :href="route('dashboard.shops.client', $sidebarShop)"
+                            :current="(request()->routeIs('dashboard.shops.client') || request()->routeIs('dashboard.shops.edit')) && (int) request()->route('shop')?->getKey() === $sidebarShop->getKey()"
+                            wire:navigate
+                        >
+                            {{ $sidebarShop->name }}
+                        </flux:sidebar.item>
+                    @endforeach
+
+                    <a
+                        href="{{ route('dashboard.shops.create') }}"
+                        class="mt-2 flex w-full items-center justify-center rounded-lg bg-[#1dc26c]/20 border border-[#1dc26c] px-3 py-1 text-sm font-semibold text-white hover:bg-emerald-600"
+                    >
+                        + Add Shop
+                    </a>
                 </flux:sidebar.group>
+
+
+                <flux:sidebar.item icon="credit-card" :href="route('dashboard.billing')" :current="request()->routeIs('dashboard.billing')" wire:navigate>
+                    Billing &amp; Pricing
+                </flux:sidebar.item>
+                <flux:sidebar.item icon="lifebuoy" :href="route('dashboard.help')" :current="request()->routeIs('dashboard.help')" wire:navigate>
+                    Help &amp; Support
+                </flux:sidebar.item>
+
+                @if(auth()->user()->role === 'admin')
+                        <div class="mt-3 rounded-lg bg-amber-400/20 ring-1 ring-inset ring-amber-500 shadow-[0_0_5px_rgba(245,158,11,0.35)] dark:bg-amber-400/15 dark:ring-amber-400 dark:shadow-[0_0_5px_rgba(251,191,36,0.4)]">                        <flux:sidebar.group
+                            expandable
+                            icon="shield-check"
+                            heading="Admin"
+                            class="grid"
+                        >
+                            <flux:sidebar.item  :href="route('admin.dashboard')" :current="request()->routeIs('admin.dashboard')" wire:navigate>
+                                Dashboard
+                            </flux:sidebar.item>
+                            <flux:sidebar.item :href="route('admin.analytics')" :current="request()->routeIs('admin.analytics')" wire:navigate>
+                                Analytics
+                            </flux:sidebar.item>
+                            <flux:sidebar.item :href="route('admin.settings')" :current="request()->routeIs('admin.settings')" wire:navigate>
+                                Settings
+                            </flux:sidebar.item>
+                            <flux:sidebar.item :href="route('admin.plans')" :current="request()->routeIs('admin.plans')" wire:navigate>
+                                Plans
+                            </flux:sidebar.item>
+                            <flux:sidebar.item :href="route('admin.subscriptions')" :current="request()->routeIs('admin.subscriptions')" wire:navigate>
+                                Subscriptions
+                            </flux:sidebar.item>
+                            <flux:sidebar.item :href="route('admin.payments')" :current="request()->routeIs('admin.payments')" wire:navigate>
+                                Payments
+                            </flux:sidebar.item>
+                            <flux:sidebar.item :href="route('admin.shops')" :current="request()->routeIs('admin.shops')" wire:navigate>
+                                All Shops
+                            </flux:sidebar.item>
+                        </flux:sidebar.group>
+                    </div>
+                @endif
             </flux:sidebar.nav>
 
             <flux:spacer />
 
-            <flux:sidebar.nav>
-                <flux:sidebar.item icon="folder-git-2" href="https://github.com/laravel/livewire-starter-kit" target="_blank">
-                    {{ __('Repository') }}
-                </flux:sidebar.item>
-
-                <flux:sidebar.item icon="book-open-text" href="https://laravel.com/docs/starter-kits#livewire" target="_blank">
-                    {{ __('Documentation') }}
-                </flux:sidebar.item>
-            </flux:sidebar.nav>
+            <div class="mb-2 flex min-h-12 flex-col items-center justify-center px-2 text-center">
+                <div
+                    id="sidebar-utc-clock"
+                    class="origin-center whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-zinc-700 in-data-flux-sidebar-collapsed-desktop:my-8 in-data-flux-sidebar-collapsed-desktop:-rotate-90 dark:text-zinc-200"
+                >--:--:-- UTC</div>
+                <div id="sidebar-utc-date" class="mt-0.5 text-xs text-zinc-500 in-data-flux-sidebar-collapsed-desktop:hidden">Loading UTC...</div>
+            </div>
 
             <x-desktop-user-menu class="hidden lg:block" :name="auth()->user()->name" />
         </flux:sidebar>
 
-        <!-- Mobile User Menu -->
-        <flux:header class="lg:hidden">
+        <!-- App Header -->
+        <flux:header class=" bg-transparent h-[20px]">
             <flux:sidebar.toggle class="lg:hidden" icon="bars-2" inset="left" />
+
+            <flux:breadcrumbs class="max-w-full">
+                @foreach($breadcrumbs as $breadcrumb)
+                    <flux:breadcrumbs.item :href="$breadcrumb['href']">{{ $breadcrumb['label'] }}</flux:breadcrumbs.item>
+                @endforeach
+            </flux:breadcrumbs>
 
             <flux:spacer />
 
-            <flux:dropdown position="top" align="end">
+            <flux:dropdown position="top" align="end" class="lg:hidden">
                 <flux:profile
                     :initials="auth()->user()->initials()"
                     icon-trailing="chevron-down"
@@ -4552,6 +6991,29 @@ FILE: resources/views/layouts/app/sidebar.blade.php
                 <flux:toast />
             </flux:toast.group>
         @endpersist
+
+        <script>
+            (() => {
+                const clock = document.getElementById('sidebar-utc-clock');
+                const date = document.getElementById('sidebar-utc-date');
+                if (!clock || !date) return;
+
+                function updateUtcClock() {
+                    const now = new Date();
+                    clock.textContent = `${String(now.getUTCHours()).padStart(2, '0')}:${String(now.getUTCMinutes()).padStart(2, '0')}:${String(now.getUTCSeconds()).padStart(2, '0')} UTC`;
+                    date.textContent = now.toLocaleDateString(undefined, {
+                        timeZone: 'UTC',
+                        weekday: 'short',
+                        year: 'numeric',
+                        month: 'short',
+                        day: 'numeric',
+                    });
+                }
+
+                updateUtcClock();
+                window.setInterval(updateUtcClock, 1000);
+            })();
+        </script>
 
         @fluxScripts
     </body>
@@ -4753,9 +7215,7 @@ FILE: resources/views/layouts/public/header.blade.php
     <flux:navbar class="mx-auto w-full max-w-7xl px-2 sm:px-4 lg:pl-4 lg:pr-2">
         <div class="mx-auto flex w-full items-center justify-between">
             <flux:brand href="{{ route('home') }}" aria-label="Growable home">
-                <span class="grid size-9 place-items-center text-brand">
-                    <svg class="size-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 20h10"/><path d="M10 20c5.5-2.5.8-6.4 3-10"/><path d="M9.5 9.4c1.1.8 1.8 2.2 2.3 3.7-2 .4-3.5.4-4.8-.3-1.2-.6-2.3-1.9-3-4.2 2.8-.5 4.4 0 5.5.8z"/><path d="M14.1 6a7 7 0 0 0-1.1 4c1.9-.1 3.3-.6 4.3-1.4 1-1 1.6-2.3 1.7-4.6-2.7.1-4 1-4.9 2z"/></svg>
-                </span>
+                <img src="{{ asset('growable-no-background.svg') }}" alt="" class="size-9 object-contain">
                 <span class="text-lg font-bold tracking-tight sm:text-xl">Growable</span>
             </flux:brand>
 
@@ -5709,8 +8169,10 @@ FILE: resources/views/partials/head.blade.php
 </title>
 
 <link rel="icon" href="/favicon.ico" sizes="any">
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
 
 @fonts
 
@@ -5833,6 +8295,587 @@ FILE: resources/views/services.blade.php
 </x-layouts::public>
 
 ==================================================
+FILE: resources/views/shops/client.blade.php
+==================================================
+<x-layouts::app :title="$shop->name">
+    @php
+        $cover = $shop->photos->first()?->url;
+        $rating = $shop->latestRating?->rating;
+        $input = 'w-full rounded-lg border border-zinc-300 px-3 py-2.5 dark:border-white/15 dark:bg-[#0A120E]';
+        $tabLabels = [
+            'overview' => 'Overview',
+            'usage' => 'Usage',
+            'page-setup' => 'Page Setup',
+            'utilities' => 'Utilities',
+            'customers' => 'Customers',
+            'reviews' => 'Reviews',
+            'analytics' => 'Analytics',
+            'settings' => 'Settings',
+        ];
+        $subscriptionLabel = $isTrial ? '14-day trial' : ($subscription?->plan?->name ?? 'Current plan');
+        $countdownEnd = $subscriptionEnd?->timestamp;
+    @endphp
+
+    <div class="flex w-full flex-col gap-5">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+                <div class="mt-2 flex items-center gap-3">
+                    <h1 class="text-3xl font-bold">{{ $shop->name }}</h1>
+                    <span class="rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-500">{{ ucfirst($shop->status) }}</span>
+                </div>
+                <p class="mt-1 text-sm text-zinc-500">{{ $shop->category?->name }} · {{ $shop->city?->name ?: 'Location not set' }}</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+                <a href="{{ route('dashboard.shops.edit', $shop) }}" class="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold dark:border-white/15">Edit Shop</a>
+                @if(! $shop->canPublish())
+                    <flux:badge color="amber">Payment needed</flux:badge>
+                    <a href="{{ route('dashboard.shops.billing', $shop) }}" class="rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white">Billing</a>
+                @elseif($shop->status === 'active')
+                    <span class="rounded-lg border border-emerald-500/40 px-4 py-2 text-sm font-semibold text-emerald-500">Published</span>
+                @else
+                    <form method="POST" action="{{ route('dashboard.shops.publish', $shop) }}">
+                        @csrf
+                        <flux:button type="submit" variant="primary">{{ $shop->subscription ? 'Publish' : 'Start 14-day trial and publish' }}</flux:button>
+                    </form>
+                @endif
+                @if($shop->status === 'active')
+                    <a href="{{ route('shops.show', $shop) }}" target="_blank" class="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white">View Public Page</a>
+                @endif
+            </div>
+        </div>
+
+        <nav class="flex gap-1 overflow-x-auto border-b border-zinc-200 dark:border-white/10" aria-label="Shop sections">
+            @foreach($tabLabels as $tabKey => $tabLabel)
+                <a
+                    href="{{ route('dashboard.shops.client', ['shop' => $shop, 'tab' => $tabKey]) }}"
+                    class="whitespace-nowrap border-b-2 px-4 py-3 text-sm font-semibold {{ $tab === $tabKey ? 'border-emerald-500 text-emerald-500' : 'border-transparent text-zinc-500 hover:text-zinc-900 dark:hover:text-white' }}"
+                >
+                    {{ $tabLabel }}
+                </a>
+            @endforeach
+        </nav>
+
+        @if($tab === 'overview')
+            @include('shops.partials.subscription-summary', [
+                'subscription' => $subscription,
+                'subscriptionEnd' => $subscriptionEnd,
+                'subscriptionLabel' => $subscriptionLabel,
+                'countdownEnd' => $countdownEnd,
+            ])
+            <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                @foreach(['Profile views' => $stats['views'], 'QR scans' => $stats['scans'], 'Review redirects' => $stats['redirects'], 'Reviews' => $stats['reviews']] as $label => $value)
+                    <div class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-white/10 dark:bg-[#0E241B]">
+                        <p class="text-sm text-zinc-500">{{ $label }}</p><p class="mt-2 text-3xl font-bold">{{ $value }}</p>
+                    </div>
+                @endforeach
+            </div>
+            <div class="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
+                <section class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
+                    <div class="flex items-center justify-between"><h2 class="text-lg font-bold">Recent Review Activities</h2><a href="{{ route('dashboard.shops.client', ['shop' => $shop, 'tab' => 'reviews']) }}" class="text-sm text-emerald-500">View All Reviews</a></div>
+                    <div class="mt-4 space-y-3">
+                        @forelse($shop->reviews as $review)
+                            <div class="rounded-xl border border-zinc-200 p-4 dark:border-white/10">
+                                <p class="text-sm font-semibold">{{ $review->author_name }} <span class="text-amber-400">{{ str_repeat('★', (int) $review->rating) }}</span></p>
+                                <p class="mt-1 text-sm text-zinc-500">{{ $review->body ?: 'No review text.' }}</p>
+                            </div>
+                        @empty
+                            <p class="rounded-xl bg-zinc-50 p-5 text-sm text-zinc-500 dark:bg-[#09130f]">No review activity yet.</p>
+                        @endforelse
+                    </div>
+                </section>
+                <div class="space-y-5">
+                    <section class="rounded-2xl border border-zinc-200 bg-white p-5 text-center dark:border-white/10 dark:bg-[#0E241B]">
+                        <h2 class="text-lg font-bold">Customer QR Code</h2>
+                        <div class="mx-auto mt-4 max-w-[220px] [&_svg]:h-auto [&_svg]:w-full">{!! $qrSvg !!}</div>
+                        <p class="mt-3 text-sm text-zinc-500">{{ $stats['scans'] }} scans</p>
+                        <a href="{{ route('dashboard.shops.qr.download', $shop) }}" class="mt-4 block rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white">Download PNG</a>
+                    </section>
+                    <section class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
+                        <h2 class="text-lg font-bold">Quick Actions</h2>
+                        <div class="mt-4 space-y-2">
+                            <a href="{{ route('dashboard.shops.edit', $shop) }}" class="block rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-white/10">Edit Shop</a>
+                            <a href="{{ route('dashboard.shops.edit', $shop) }}#location" class="block rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-white/10">Manage Location</a>
+                            @if($shop->status === 'active')<a href="{{ route('shops.show', $shop) }}" target="_blank" class="block rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-white/10">Open Public Page</a>@endif
+                        </div>
+                    </section>
+                </div>
+            </div>
+        @elseif($tab === 'usage')
+            @include('shops.partials.subscription-summary', [
+                'subscription' => $subscription,
+                'subscriptionEnd' => $subscriptionEnd,
+                'subscriptionLabel' => $subscriptionLabel,
+                'countdownEnd' => $countdownEnd,
+                'detailed' => true,
+            ])
+            <div class="grid gap-3 sm:grid-cols-3">
+                <div class="rounded-2xl border border-zinc-200 p-5 dark:border-white/10"><p class="text-sm text-zinc-500">Profile views</p><p class="mt-2 text-3xl font-bold">{{ $stats['views'] }}</p></div>
+                <div class="rounded-2xl border border-zinc-200 p-5 dark:border-white/10"><p class="text-sm text-zinc-500">QR scans</p><p class="mt-2 text-3xl font-bold">{{ $stats['scans'] }}</p></div>
+                <div class="rounded-2xl border border-zinc-200 p-5 dark:border-white/10"><p class="text-sm text-zinc-500">Review redirects</p><p class="mt-2 text-3xl font-bold">{{ $stats['redirects'] }}</p></div>
+            </div>
+        @elseif($tab === 'page-setup')
+            <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
+                <form method="POST" action="{{ route('dashboard.shops.update', $shop) }}" class="space-y-4 rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
+                    @csrf @method('PUT')
+                    <h2 class="text-xl font-bold">Public page details</h2>
+                    <label class="block text-sm font-medium">Shop name<input name="name" required value="{{ old('name', $shop->name) }}" class="{{ $input }} mt-1"></label>
+                    <label class="block text-sm font-medium">Category<select name="category_id" required class="{{ $input }} mt-1">@foreach($categories as $category)<option value="{{ $category->id }}" @selected(old('category_id', $shop->category_id) == $category->id)>{{ $category->name }}</option>@endforeach</select></label>
+                    <label class="block text-sm font-medium">Description<textarea name="description" rows="4" class="{{ $input }} mt-1">{{ old('description', $shop->description) }}</textarea></label>
+                    <label class="block text-sm font-medium">Google review link<input name="google_review_url" value="{{ old('google_review_url', $shop->google_review_url) }}" class="{{ $input }} mt-1"></label>
+                    <button class="rounded-lg bg-emerald-700 px-4 py-2.5 font-semibold text-white">Save page setup</button>
+                </form>
+                <aside class="space-y-3">
+                    <div class="rounded-2xl border border-zinc-200 p-5 dark:border-white/10"><p class="font-semibold">Location</p><p class="mt-2 text-sm text-zinc-500">{{ $shop->formatted_address ?: 'Not set' }}</p><a href="{{ route('dashboard.shops.edit', $shop) }}" class="mt-3 inline-block text-sm text-emerald-500">Manage location</a></div>
+                    <div class="rounded-2xl border border-zinc-200 p-5 dark:border-white/10"><p class="font-semibold">Photos, Items, Offers & Hours</p><p class="mt-2 text-sm text-zinc-500">Manage these from the shop editor.</p><a href="{{ route('dashboard.shops.edit', $shop) }}" class="mt-3 inline-block text-sm text-emerald-500">Open shop editor</a></div>
+                </aside>
+            </div>
+        @elseif($tab === 'utilities')
+            <div class="grid gap-5 md:grid-cols-2">
+                <section class="rounded-2xl border border-zinc-200 p-5 dark:border-white/10"><h2 class="text-xl font-bold">QR utilities</h2><p class="mt-2 text-sm text-zinc-500">Download or print the current customer QR code.</p><div class="mx-auto mt-4 max-w-[180px] [&_svg]:w-full">{!! $qrSvg !!}</div><a href="{{ route('dashboard.shops.qr.download', $shop) }}" class="mt-4 block rounded-lg bg-emerald-700 px-4 py-2.5 text-center text-sm font-semibold text-white">Download PNG</a></section>
+                <section class="rounded-2xl border border-zinc-200 p-5 dark:border-white/10"><h2 class="text-xl font-bold">Shareable link</h2><p class="mt-2 text-sm text-zinc-500">Copy this shop's public page link.</p><input id="share-link" readonly value="{{ route('shops.show', $shop) }}" class="{{ $input }} mt-4"><button type="button" onclick="navigator.clipboard.writeText(document.getElementById('share-link').value)" class="mt-3 rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold dark:border-white/15">Copy link</button></section>
+            </div>
+        @elseif($tab === 'customers')
+            @if(! $canAccessCustomers)
+                <section class="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-8"><h2 class="text-xl font-bold">Customers feature unavailable</h2><p class="mt-2 text-sm text-zinc-500">Upgrade this shop's plan to unlock personalized customer links and reach tracking.</p><a href="{{ route('dashboard.shops.billing', $shop) }}" class="mt-4 inline-block rounded-lg bg-amber-600 px-4 py-2 font-semibold text-white">View plans</a></section>
+            @else
+            <section class="overflow-hidden rounded-2xl border border-zinc-200 bg-white dark:border-white/10 dark:bg-[#0E241B]">
+                <div class="flex items-center justify-between gap-4 border-b border-zinc-200 p-5 dark:border-white/10">
+                    <div>
+                        <h2 class="text-xl font-bold">Customers</h2>
+                        <p class="mt-1 text-sm text-zinc-500">Personalized links track reach, not confirmed Google review submission.</p>
+                    </div>
+                    <button type="button" onclick="document.getElementById('add-customer-modal').showModal()" class="shrink-0 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-600">
+                        <span class="mr-1 text-lg leading-none">+</span> Add Customer
+                    </button>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full min-w-[860px] text-sm">
+                        <thead class="bg-zinc-50 text-xs uppercase tracking-wide text-zinc-500 dark:bg-[#09130f]"><tr><th class="px-5 py-3 text-left">Customer</th><th class="px-3 py-3 text-left">Phone</th><th class="px-3 py-3 text-left">Email</th><th class="px-3 py-3 text-left">Status</th><th class="px-3 py-3 text-left">Link / QR</th><th class="px-5 py-3 text-right">Send</th></tr></thead>
+                        <tbody>
+                            @forelse($shop->customers as $customer)
+                                @php($customerLink = route('review.redirect', ['token' => $shop->qr_token, 'customerToken' => $customer->link_token]))
+                                @php($customerQrSvg = app(\App\Actions\Shop\GenerateShopQr::class)->svg($customerLink))
+                                <tr class="border-t border-zinc-200 transition-colors hover:bg-zinc-50/70 dark:border-white/10 dark:hover:bg-white/[0.03]">
+                                    <td class="px-5 py-4">
+                                        <div class="flex items-center gap-3">
+                                            <span class="flex size-9 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-sm font-bold text-emerald-500">{{ strtoupper(substr($customer->name, 0, 1)) }}</span>
+                                            <span class="font-semibold">{{ $customer->name }}</span>
+                                        </div>
+                                    </td>
+                                    <td class="px-3 py-4 text-zinc-500">{{ $customer->phone ?: '—' }}</td>
+                                    <td class="px-3 py-4 text-zinc-500">{{ $customer->email ?: '—' }}</td>
+                                    <td class="px-3 py-4">
+                                        @if($customer->redirected_at)
+                                            <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-500"><span class="size-1.5 rounded-full bg-emerald-500"></span>Reached</span>
+                                        @elseif($customer->sent_at)
+                                            <span title="Sent/delivery status is manually tracked until email delivery integration is confirmed" class="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-500"><span class="size-1.5 rounded-full bg-amber-500"></span>Marked sent, not opened</span>
+                                        @else
+                                            <span class="inline-flex items-center gap-1.5 rounded-full bg-zinc-500/15 px-2.5 py-1 text-xs font-semibold text-zinc-500"><span class="size-1.5 rounded-full bg-zinc-400"></span>Not sent</span>
+                                        @endif
+                                    </td>
+                                    <td class="px-3 py-4">
+                                        <div class="flex items-center gap-1.5">
+                                            <button type="button" onclick="copyCustomerLink(@js($customerLink), this)" title="Copy personalized link" class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 px-2.5 py-1.5 text-xs font-semibold hover:border-emerald-500 hover:text-emerald-500 dark:border-white/15">
+                                                <flux:icon icon="link" class="size-3.5" /> Copy
+                                            </button>
+                                            <button type="button" onclick="document.getElementById('qr-modal-{{ $customer->id }}').showModal()" title="Show QR" class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 px-2.5 py-1.5 text-xs font-semibold hover:border-emerald-500 hover:text-emerald-500 dark:border-white/15">
+                                                <flux:icon icon="qr-code" class="size-3.5" /> Show QR
+                                            </button>
+                                            <a href="{{ route('dashboard.shops.customers.qr', [$shop, $customer]) }}" title="Download QR" class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 px-2.5 py-1.5 text-xs font-semibold hover:border-emerald-500 hover:text-emerald-500 dark:border-white/15">
+                                                <flux:icon icon="arrow-down-tray" class="size-3.5" /> Download QR
+                                            </a>
+                                        </div>
+                                    </td>
+                                    <td class="px-5 py-4 text-right">
+                                        <form method="POST" action="{{ route('dashboard.shops.customers.send', [$shop, $customer]) }}">
+                                            @csrf
+                                            <button @disabled(! $customer->email) title="{{ $customer->email ? 'Send personalized link by email' : 'Customer email is required' }}" class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-50">
+                                                <flux:icon icon="paper-airplane" class="size-3.5" /> {{ $customer->sent_at ? 'Send email again' : 'Send email' }}
+                                            </button>
+                                        </form>
+                                        @if($customer->sent_at)
+                                            <p class="mt-1.5 text-xs text-zinc-500">
+                                                Last sent {{ $customer->sent_at->copy()->timezone(config('app.timezone'))->format('M j, Y g:i A') }}
+                                            </p>
+                                        @endif
+                                    </td>
+                                </tr>
+
+                                <dialog id="qr-modal-{{ $customer->id }}" class="w-full max-w-sm rounded-2xl border border-zinc-200 bg-white p-6 text-zinc-900 backdrop:bg-black/70 dark:border-white/10 dark:bg-[#0E241B] dark:text-zinc-100">
+                                    <div class="text-center">
+                                        <p class="text-lg font-bold">{{ $customer->name }}'s personalized QR</p>
+                                        <p class="mt-1 text-xs text-zinc-500">Scans are tracked for this customer.</p>
+                                        <div class="mx-auto mt-5 max-w-[220px] rounded-xl bg-white p-3 [&_svg]:h-auto [&_svg]:w-full">{!! $customerQrSvg !!}</div>
+                                        <button type="button" onclick="this.closest('dialog').close()" class="mt-5 rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold dark:border-white/15">Close</button>
+                                    </div>
+                                </dialog>
+                            @empty
+                                <tr><td colspan="6" class="py-12 text-center text-zinc-500">No customers added yet.</td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <script>
+                function copyCustomerLink(link, button) {
+                    navigator.clipboard.writeText(link).then(() => {
+                        const original = button.innerHTML;
+                        button.innerHTML = 'Copied!';
+                        window.setTimeout(() => { button.innerHTML = original; }, 1500);
+                    });
+                }
+            </script>
+
+            <dialog id="add-customer-modal" class="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-0 text-zinc-900 backdrop:bg-black/60 dark:border-white/10 dark:bg-[#0E241B] dark:text-zinc-100">
+                <form method="POST" action="{{ route('dashboard.shops.customers.store', $shop) }}" class="space-y-4 p-5">
+                    @csrf
+                    <div class="flex items-center justify-between"><h3 class="text-xl font-bold">Add Customer</h3><button type="button" onclick="this.closest('dialog').close()" class="text-zinc-500">Close</button></div>
+                    <label class="block text-sm font-medium">Name<input name="name" required class="{{ $input }} mt-1"></label>
+                    <label class="block text-sm font-medium">Phone<input name="phone" class="{{ $input }} mt-1"></label>
+                    <label class="block text-sm font-medium">Email<input name="email" type="email" class="{{ $input }} mt-1"></label>
+                    <button class="w-full rounded-lg bg-emerald-700 px-4 py-2.5 font-semibold text-white">Add customer</button>
+                </form>
+            </dialog>
+            @endif
+        @elseif($tab === 'reviews')
+            @if(! $canAccessReviews)
+                <section class="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-8"><h2 class="text-xl font-bold">Reviews feature unavailable</h2><p class="mt-2 text-sm text-zinc-500">Upgrade this shop's plan to unlock review tools and insights.</p><a href="{{ route('dashboard.shops.billing', $shop) }}" class="mt-4 inline-block rounded-lg bg-amber-600 px-4 py-2 font-semibold text-white">View plans</a></section>
+            @else
+                <section class="rounded-2xl border border-zinc-200 p-5 dark:border-white/10"><h2 class="text-xl font-bold">Reviews</h2><div class="mt-4 space-y-3">@forelse($shop->reviews as $review)<div class="rounded-xl border border-zinc-200 p-4 dark:border-white/10"><p class="font-semibold">{{ $review->author_name }} · {{ $review->rating }} ★</p><p class="mt-1 text-sm text-zinc-500">{{ $review->body }}</p></div>@empty<p class="text-sm text-zinc-500">No reviews yet.</p>@endforelse</div></section>
+            @endif
+        @elseif($tab === 'analytics')
+            @if(! $canAccessAnalytics)
+                <section class="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-8"><h2 class="text-xl font-bold">Analytics feature unavailable</h2><p class="mt-2 text-sm text-zinc-500">Upgrade this shop's plan to unlock traffic sources, trends, and rating analytics.</p><a href="{{ route('dashboard.shops.billing', $shop) }}" class="mt-4 inline-block rounded-lg bg-amber-600 px-4 py-2 font-semibold text-white">View plans</a></section>
+            @else
+                <section class="rounded-2xl border border-zinc-200 p-5 dark:border-white/10"><h2 class="text-xl font-bold">Analytics</h2><div class="mt-4 grid gap-3 sm:grid-cols-3">@foreach(['Profile views' => $stats['views'], 'QR scans' => $stats['scans'], 'Redirects' => $stats['redirects']] as $label => $value)<div class="rounded-xl bg-zinc-50 p-4 dark:bg-[#09130f]"><p class="text-sm text-zinc-500">{{ $label }}</p><p class="mt-1 text-2xl font-bold">{{ $value }}</p></div>@endforeach</div></section>
+            @endif
+        @elseif($tab === 'settings')
+            <div class="grid gap-5 md:grid-cols-2">
+                <section class="rounded-2xl border border-zinc-200 p-5 dark:border-white/10"><h2 class="text-xl font-bold">Billing & subscription</h2><p class="mt-2 text-sm text-zinc-500">{{ $subscriptionLabel }} · {{ $subscriptionEnd?->toDayDateTimeString() ?? 'No end date' }}</p><a href="{{ route('dashboard.shops.billing', $shop) }}" class="mt-4 inline-block rounded-lg bg-emerald-700 px-4 py-2 font-semibold text-white">Manage billing</a></section>
+                <section class="rounded-2xl border border-zinc-200 p-5 dark:border-white/10"><h2 class="text-xl font-bold">Publish status</h2><p class="mt-2 text-sm text-zinc-500">Current status: {{ ucfirst($shop->status) }}</p><a href="{{ route('dashboard.shops.edit', $shop) }}" class="mt-4 inline-block rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold dark:border-white/15">Change in shop editor</a></section>
+            </div>
+        @endif
+    </div>
+
+    @if($subscription && $subscriptionEnd)
+        <script>
+            (() => {
+                const countdown = document.getElementById('subscription-countdown');
+                if (!countdown) return;
+                const end = Number(countdown.dataset.end) * 1000;
+                const fields = { days: document.getElementById('countdown-days'), hours: document.getElementById('countdown-hours'), minutes: document.getElementById('countdown-minutes'), seconds: document.getElementById('countdown-seconds') };
+                function updateCountdown() {
+                    let remaining = Math.max(0, end - Date.now());
+                    const days = Math.floor(remaining / 86400000); remaining %= 86400000;
+                    const hours = Math.floor(remaining / 3600000); remaining %= 3600000;
+                    const minutes = Math.floor(remaining / 60000);
+                    const seconds = Math.floor((remaining % 60000) / 1000);
+                    fields.days.textContent = days; fields.hours.textContent = String(hours).padStart(2, '0'); fields.minutes.textContent = String(minutes).padStart(2, '0'); fields.seconds.textContent = String(seconds).padStart(2, '0');
+
+                    if (end - Date.now() <= 0) {
+                        const panel = document.getElementById('subscription-summary-panel');
+                        const label = document.getElementById('subscription-status-label');
+                        const statusClasses = ['border-emerald-500/30', 'bg-emerald-500/10', 'border-amber-500/40', 'bg-amber-500/10'];
+                        const textClasses = ['text-emerald-500', 'text-amber-500'];
+
+                        panel?.classList.remove(...statusClasses);
+                        panel?.classList.add('border-red-500/40', 'bg-red-500/10');
+
+                        if (label) {
+                            label.classList.remove(...textClasses);
+                            label.classList.add('text-red-500');
+                            label.textContent = 'Subscription ended';
+                            label.dataset.status = 'expired';
+                        }
+
+                        document.querySelectorAll('.subscription-countdown-cell').forEach((cell) => {
+                            cell.classList.remove(...statusClasses, 'border-emerald-500/30', 'border-amber-500/40');
+                            cell.classList.add('border-red-500/40');
+                        });
+                    }
+                }
+                updateCountdown(); window.setInterval(updateCountdown, 1000);
+            })();
+        </script>
+    @endif
+</x-layouts::app>
+
+==================================================
+FILE: resources/views/shops/create.blade.php
+==================================================
+<x-layouts::app :title="__('Add Shop')">
+    @php($input = 'w-full rounded-lg border border-zinc-300 px-3 py-2.5 outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 dark:border-white/15 dark:bg-[#0A120E]')
+
+    <div class="mx-auto w-full max-w-5xl">
+        <a href="{{ route('dashboard.shops') }}" class="text-sm text-zinc-500 hover:text-zinc-800 dark:hover:text-white">← Back to My Shops</a>
+
+        <div class="mt-3 flex items-end justify-between">
+            <div>
+                <h1 class="text-3xl font-bold">Add a new shop</h1>
+                <p class="mt-1 text-sm text-zinc-500">Set up the basics now. You can add location and more details afterward.</p>
+            </div>
+        </div>
+
+        @if($errors->any())
+            <div class="mt-5 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">{{ $errors->first() }}</div>
+        @endif
+
+        <div class="mt-6 grid gap-3 sm:grid-cols-3" aria-label="Setup progress">
+            @foreach(['Shop basics', 'Review link', 'Review & create'] as $index => $label)
+                <button type="button" data-step-button="{{ $index + 1 }}" class="step-button rounded-xl border border-zinc-200 px-4 py-3 text-left dark:border-white/10">
+                    <span class="text-xs text-zinc-500">Step {{ $index + 1 }}</span>
+                    <span class="block font-semibold">{{ $label }}</span>
+                </button>
+            @endforeach
+        </div>
+
+        <form method="POST" action="{{ route('dashboard.shops.store') }}" class="mt-5">
+            @csrf
+
+            <section data-step="1" class="setup-step grid gap-6 rounded-2xl border border-zinc-200 bg-white p-5 lg:grid-cols-[1fr_280px] dark:border-white/10 dark:bg-[#0E241B]">
+                <div class="space-y-5">
+                    <div>
+                        <h2 class="text-xl font-bold">Tell us about your shop</h2>
+                        <p class="mt-1 text-sm text-zinc-500">This information will appear in your shop profile.</p>
+                    </div>
+                    <label class="block text-sm font-medium">Shop name
+                        <input id="name" name="name" required value="{{ old('name') }}" class="{{ $input }} mt-1" placeholder="Your shop name">
+                    </label>
+                    <label class="block text-sm font-medium">Category
+                        <select id="category_id" name="category_id" required class="{{ $input }} mt-1">
+                            <option value="">Choose category</option>
+                            @foreach($categories as $category)
+                                <option value="{{ $category->id }}" @selected(old('category_id') == $category->id)>{{ $category->name }}</option>
+                            @endforeach
+                        </select>
+                    </label>
+                    <label class="block text-sm font-medium">Description
+                        <textarea id="description" name="description" rows="5" maxlength="1000" class="{{ $input }} mt-1" placeholder="A short description of your shop">{{ old('description') }}</textarea>
+                    </label>
+                </div>
+                <aside class="rounded-xl bg-zinc-50 p-4 dark:bg-[#09130f]">
+                    <p class="text-xs font-semibold uppercase tracking-wide text-emerald-500">Getting started</p>
+                    <p class="mt-2 text-sm text-zinc-500">Add a clear name and category. You can refine the public profile from the shop edit page.</p>
+                </aside>
+            </section>
+
+            <section data-step="2" class="setup-step hidden rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
+                <div class="max-w-2xl space-y-5">
+                    <div>
+                        <h2 class="text-xl font-bold">Connect Google Reviews</h2>
+                        <p class="mt-1 text-sm text-zinc-500">Paste the review link customers should use after their visit. This is optional for now.</p>
+                    </div>
+                    <label class="block text-sm font-medium">Google review link
+                        <input id="google_review_url" name="google_review_url" type="url" value="{{ old('google_review_url') }}" class="{{ $input }} mt-1" placeholder="https://g.page/...">
+                    </label>
+                    <div class="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-sm text-zinc-600 dark:text-zinc-300">
+                        You can also add or change this link later from the shop Details tab.
+                    </div>
+                </div>
+            </section>
+
+            <section data-step="3" class="setup-step hidden rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
+                <div class="grid gap-6 lg:grid-cols-[1fr_280px]">
+                    <div>
+                        <h2 class="text-xl font-bold">Ready to create</h2>
+                        <p class="mt-1 text-sm text-zinc-500">Confirm the basics, then continue to the shop editor to add location and publish.</p>
+                        <dl class="mt-5 space-y-3">
+                            <div class="rounded-xl border border-zinc-200 p-4 dark:border-white/10">
+                                <dt class="text-xs uppercase text-zinc-500">Shop name</dt>
+                                <dd id="summary-name" class="mt-1 font-semibold">Not set</dd>
+                            </div>
+                            <div class="rounded-xl border border-zinc-200 p-4 dark:border-white/10">
+                                <dt class="text-xs uppercase text-zinc-500">Category</dt>
+                                <dd id="summary-category" class="mt-1 font-semibold">Not set</dd>
+                            </div>
+                        </dl>
+                    </div>
+                    <aside class="rounded-xl bg-emerald-700 p-5 text-white">
+                        <p class="text-sm font-semibold">What happens next</p>
+                        <ol class="mt-3 list-decimal space-y-2 pl-4 text-sm text-emerald-50">
+                            <li>Your shop is created as a draft.</li>
+                            <li>Add location and profile details.</li>
+                            <li>Publish when everything is ready.</li>
+                        </ol>
+                    </aside>
+                </div>
+            </section>
+
+            <div class="mt-5 flex items-center justify-between">
+                <button type="button" id="previous-step" class="rounded-lg border border-zinc-300 px-4 py-2.5 font-semibold dark:border-white/15">Previous</button>
+                <button type="button" id="next-step" class="rounded-lg bg-emerald-700 px-5 py-2.5 font-semibold text-white hover:bg-emerald-600">Continue</button>
+                <button type="submit" id="create-shop" class="hidden rounded-lg bg-emerald-700 px-5 py-2.5 font-semibold text-white hover:bg-emerald-600">Create shop</button>
+            </div>
+        </form>
+    </div>
+
+    <script>
+        const stepButtons = document.querySelectorAll('[data-step-button]');
+        const steps = document.querySelectorAll('[data-step]');
+        const previous = document.getElementById('previous-step');
+        const next = document.getElementById('next-step');
+        const create = document.getElementById('create-shop');
+        let currentStep = 1;
+
+        function showStep(step) {
+            currentStep = step;
+            steps.forEach(panel => panel.classList.toggle('hidden', Number(panel.dataset.step) !== step));
+            stepButtons.forEach(button => {
+                const active = Number(button.dataset.stepButton) === step;
+                button.classList.toggle('border-emerald-500', active);
+                button.classList.toggle('bg-emerald-500/10', active);
+            });
+            previous.classList.toggle('invisible', step === 1);
+            next.classList.toggle('hidden', step === 3);
+            create.classList.toggle('hidden', step !== 3);
+
+            document.getElementById('summary-name').textContent = document.getElementById('name').value || 'Not set';
+            const category = document.getElementById('category_id');
+            document.getElementById('summary-category').textContent = category.options[category.selectedIndex]?.text || 'Not set';
+        }
+
+        stepButtons.forEach(button => button.addEventListener('click', () => showStep(Number(button.dataset.stepButton))));
+        previous.addEventListener('click', () => showStep(Math.max(1, currentStep - 1)));
+        next.addEventListener('click', () => {
+            if (currentStep === 1) {
+                const name = document.getElementById('name');
+                const category = document.getElementById('category_id');
+                if (!name.reportValidity() || !category.reportValidity()) return;
+            }
+            showStep(Math.min(3, currentStep + 1));
+        });
+        showStep(1);
+    </script>
+</x-layouts::app>
+
+==================================================
+FILE: resources/views/shops/edit.blade.php
+==================================================
+<x-layouts::app :title="__('Edit shop')">
+    @php($input = 'w-full rounded-lg border border-zinc-300 px-3 py-2.5 dark:border-white/15 dark:bg-[#0A120E]')
+
+    <div class="w-full max-w-3xl">
+        <h1 class="text-2xl font-bold">Edit {{ $shop->name }}</h1>
+
+        <div class="mt-5 flex gap-2 overflow-x-auto border-b border-zinc-200 dark:border-white/10" role="tablist">
+            @foreach(['Details', 'Location', 'QR Code', 'Photos', 'Items', 'Offers', 'Hours'] as $tab)
+                <button type="button" data-tab="{{ Str::slug($tab) }}" class="shop-tab whitespace-nowrap border-b-2 border-transparent px-3 py-3 text-sm font-medium text-zinc-500">{{ $tab }}</button>
+            @endforeach
+        </div>
+
+        @if($errors->any())
+            <p class="mt-4 text-sm text-red-600">{{ $errors->first() }}</p>
+        @endif
+
+        <form method="POST" action="{{ route('dashboard.shops.update', $shop) }}" class="mt-5">
+            @csrf
+            @method('PUT')
+
+            <section data-panel="details" class="shop-panel space-y-4">
+                <label class="block text-sm font-medium">Shop name
+                    <input name="name" required value="{{ old('name', $shop->name) }}" class="{{ $input }}">
+                </label>
+                <label class="block text-sm font-medium">Category
+                    <select name="category_id" required class="{{ $input }}">
+                        @foreach($categories as $category)
+                            <option value="{{ $category->id }}" @selected(old('category_id', $shop->category_id) == $category->id)>{{ $category->name }}</option>
+                        @endforeach
+                    </select>
+                </label>
+                <label class="block text-sm font-medium">Description
+                    <textarea name="description" rows="3" class="{{ $input }}">{{ old('description', $shop->description) }}</textarea>
+                </label>
+                <label class="block text-sm font-medium">Google review link
+                    <input name="google_review_url" value="{{ old('google_review_url', $shop->google_review_url) }}" class="{{ $input }}">
+                </label>
+                @if(in_array($shop->status, ['draft', 'active']))
+                    <label class="block text-sm font-medium">Status
+                        <select name="status" class="{{ $input }}">
+                            <option value="draft" @selected(old('status', $shop->status) === 'draft')>Draft (hidden)</option>
+                            <option value="active" @selected(old('status', $shop->status) === 'active')>Published</option>
+                        </select>
+                    </label>
+                @endif
+            </section>
+
+            <section data-panel="location" class="shop-panel hidden space-y-4">
+                <p id="current-address" class="text-sm text-zinc-500">{{ old('formatted_address', $shop->formatted_address ?? $shop->address) ?: 'No location yet' }}</p>
+                <div id="place-picker"></div>
+                @unless(config('services.google.maps_key'))
+                    <p class="text-sm text-amber-600">Add GOOGLE_MAPS_API_KEY to .env to search locations.</p>
+                @endunless
+                @foreach(['formatted_address', 'country_code', 'country_name', 'city_name', 'latitude', 'longitude', 'google_place_id', 'google_maps_url'] as $field)
+                    <input type="hidden" name="{{ $field }}" id="{{ $field }}" value="{{ old($field) }}">
+                @endforeach
+            </section>
+
+            <section data-panel="qr-code" class="shop-panel hidden">
+                <div class="rounded-2xl border border-zinc-200 p-6 text-center dark:border-white/10">
+                    <div class="mx-auto max-w-xs">{!! $qrSvg !!}</div>
+                    <p class="mt-4 text-sm text-zinc-500">{{ $scanCount }} scans</p>
+                    <a href="{{ route('dashboard.shops.qr.download', $shop) }}" class="mt-4 inline-block rounded-lg bg-[#19312a] px-4 py-3 font-bold text-white">Download PNG</a>
+                </div>
+            </section>
+
+            @foreach(['photos', 'items', 'offers', 'hours'] as $placeholder)
+                <section data-panel="{{ $placeholder }}" class="shop-panel hidden rounded-2xl border border-zinc-200 p-8 text-zinc-500 dark:border-white/10">Coming soon</section>
+            @endforeach
+
+            <div class="mt-6 shop-save">
+                <button class="rounded-lg bg-[#19312a] px-4 py-3 font-bold text-white">Save</button>
+            </div>
+        </form>
+    </div>
+
+    <script>
+        const tabs = document.querySelectorAll('.shop-tab');
+        const panels = document.querySelectorAll('.shop-panel');
+        const save = document.querySelector('.shop-save');
+        function showTab(name) {
+            tabs.forEach(tab => {
+                const active = tab.dataset.tab === name;
+                tab.classList.toggle('border-[#19312a]', active);
+                tab.classList.toggle('text-zinc-900', active);
+                tab.classList.toggle('dark:text-white', active);
+            });
+            panels.forEach(panel => panel.classList.toggle('hidden', panel.dataset.panel !== name));
+            save.classList.toggle('hidden', ['qr-code', 'photos', 'items', 'offers', 'hours'].includes(name));
+        }
+        tabs.forEach(tab => tab.addEventListener('click', () => showTab(tab.dataset.tab)));
+        showTab('details');
+    </script>
+
+    @if(config('services.google.maps_key'))
+        <script>
+            async function initPlacePicker() {
+                const { PlaceAutocompleteElement } = await google.maps.importLibrary('places');
+                const picker = new PlaceAutocompleteElement();
+                document.getElementById('place-picker').append(picker);
+                picker.addEventListener('gmp-select', async ({ placePrediction }) => {
+                    const place = placePrediction.toPlace();
+                    await place.fetchFields({ fields: ['addressComponents', 'formattedAddress', 'location', 'id', 'types', 'googleMapsURI'] });
+                    const find = (type) => (place.addressComponents || []).find((c) => c.types.includes(type));
+                    const set = (id, value) => (document.getElementById(id).value = value ?? '');
+                    const country = find('country');
+                    const city = find('locality') || find('postal_town') || find('sublocality_level_1') || find('administrative_area_level_2');
+                    set('formatted_address', place.formattedAddress);
+                    set('country_code', country?.shortText);
+                    set('country_name', country?.longText);
+                    set('city_name', city?.longText);
+                    set('latitude', place.location?.lat().toFixed(7));
+                    set('longitude', place.location?.lng().toFixed(7));
+                    set('google_place_id', (place.types || []).includes('establishment') ? place.id : '');
+                    set('google_maps_url', place.googleMapsURI);
+                    document.getElementById('current-address').textContent = place.formattedAddress;
+                });
+            }
+        </script>
+        <script async src="https://maps.googleapis.com/maps/api/js?key={{ config('services.google.maps_key') }}&loading=async&callback=initPlacePicker"></script>
+    @endif
+</x-layouts::app>
+
+==================================================
 FILE: resources/views/shops/index.blade.php
 ==================================================
 <x-layouts::public title="Shops and Businesses" nav-active="explore">
@@ -5933,6 +8976,100 @@ FILE: resources/views/shops/index.blade.php
         </section>
     </div>
 </x-layouts::public>
+
+==================================================
+FILE: resources/views/shops/index-dashboard.blade.php
+==================================================
+<x-layouts::app :title="__('My Shops')">
+    <div class="flex flex-col gap-6">
+        @if(session('status'))
+            <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{{ session('status') }}</div>
+        @endif
+
+        <div class="grid gap-6 lg:grid-cols-[1fr_340px]">
+            <section class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-white/10 dark:bg-[#0E241B]">
+                <h1 class="text-2xl font-bold">My Shops</h1>
+                <div class="mt-5 space-y-3">
+                    @forelse($shops as $shop)
+                        <div class="flex flex-col gap-3 rounded-xl border border-zinc-200 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-white/10">
+                            <div>
+                                <p class="font-bold">{{ $shop->name }}</p>
+                                <p class="mt-1 text-sm text-zinc-500">{{ $shop->category?->name }} · {{ $shop->city?->name ?: 'City not set' }} · {{ $shop->country?->name ?: 'Country not set' }}</p>
+                                <p class="mt-1 text-sm text-zinc-500">{{ ucfirst($shop->status) }} · {{ number_format((float) ($shop->latestRating?->rating ?? 0), 1) }} ★</p>
+                            </div>
+                            <a href="{{ route('dashboard.shops.edit', $shop) }}" class="rounded-lg bg-[#19312a] px-4 py-2 text-center text-sm font-bold text-white">Edit</a>
+                        </div>
+                    @empty
+                        <div class="rounded-xl bg-zinc-50 px-5 py-10 text-center text-sm text-zinc-500 dark:bg-[#0A120E]">Create your first shop to get started.</div>
+                    @endforelse
+                </div>
+            </section>
+
+        </div>
+    </div>
+</x-layouts::app>
+
+==================================================
+FILE: resources/views/shops/partials/subscription-summary.blade.php
+==================================================
+@php
+$detailed = $detailed ?? false;
+@endphp
+
+@if($subscription)
+    @php
+        $isExpired = $subscriptionEnd ? $subscriptionEnd->isPast() : false;
+        $isEndingSoon = ! $isExpired && $subscriptionEnd && $subscriptionEnd->lte(now()->addDays(7));
+        $statusStyles = $isExpired
+            ? 'border-red-500/40 bg-red-500/10'
+            : ($isEndingSoon ? 'border-amber-500/40 bg-amber-500/10' : 'border-emerald-500/30 bg-emerald-500/10');
+        $accentStyles = $isExpired
+            ? 'border-red-500/40 bg-white/70 dark:bg-[#09130f]/70'
+            : ($isEndingSoon ? 'border-amber-500/40 bg-white/70 dark:bg-[#09130f]/70' : 'border-emerald-500/30 bg-white/70 dark:bg-[#09130f]/70');
+        $textStyles = $isExpired
+            ? 'text-red-500'
+            : ($isEndingSoon ? 'text-amber-500' : 'text-emerald-500');
+    @endphp
+    <section id="subscription-summary-panel" class="rounded-2xl border p-5 {{ $statusStyles }}">
+        <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+                <p id="subscription-status-label" data-status="{{ $isExpired ? 'expired' : ($isEndingSoon ? 'ending-soon' : 'active') }}" class="text-xs font-semibold uppercase tracking-[0.18em] {{ $textStyles }}">
+                    {{ $isExpired ? 'Subscription ended' : ($isEndingSoon ? 'Subscription ending soon' : 'Current subscription') }}
+                </p>
+                <h2 class="mt-1 {{ $detailed ? 'text-2xl' : 'text-xl' }} font-bold">{{ $subscriptionLabel }}</h2>
+                <dl class="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+                    <div>
+                        <dt class="text-zinc-500">Started</dt>
+                        <dd class="mt-0.5 font-semibold">{{ $subscription->created_at ? $subscription->created_at->copy()->timezone('UTC')->format('M j, Y g:i A').' UTC' : 'Not available' }}</dd>
+                    </div>
+                    <div>
+                        <dt class="text-zinc-500">{{ $subscriptionEnd?->isFuture() ? 'Ends' : 'Ended' }}</dt>
+                        <dd class="mt-0.5 font-semibold">{{ $subscriptionEnd ? $subscriptionEnd->copy()->timezone('UTC')->format('M j, Y g:i A').' UTC' : 'No end date set' }}</dd>
+                    </div>
+                </dl>
+                @if($detailed)
+                    <a href="{{ route('dashboard.shops.billing', $shop) }}" class="mt-3 inline-block text-sm font-semibold {{ $textStyles }}">Manage subscription</a>
+                @endif
+            </div>
+            @if($countdownEnd)
+                <div id="subscription-countdown" data-end="{{ $countdownEnd }}" class="grid grid-cols-4 gap-2 text-center">
+                    @foreach(['Days' => 'days', 'Hours' => 'hours', 'Minutes' => 'minutes', 'Seconds' => 'seconds'] as $label => $key)
+                        <div class="subscription-countdown-cell min-w-16 rounded-xl border px-3 py-2 {{ $accentStyles }}">
+                            <div id="countdown-{{ $key }}" class="text-xl font-bold">0</div>
+                            <div class="text-[10px] uppercase text-zinc-500">{{ $label }}</div>
+                        </div>
+                    @endforeach
+                </div>
+            @endif
+        </div>
+    </section>
+@else
+    <section class="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-5">
+        <p class="text-xs font-semibold uppercase tracking-[0.18em] text-amber-500">Subscription</p>
+        <h2 class="mt-1 text-xl font-bold">No active plan or trial</h2>
+        <p class="mt-1 text-sm text-zinc-500">Start a trial or choose a plan to publish this shop.</p>
+    </section>
+@endif
 
 ==================================================
 FILE: resources/views/shops/show.blade.php
@@ -6308,10 +9445,63 @@ FILE: routes/console.php
 
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Schedule;
+use App\Models\Subscription;
+use App\Models\Shop;
+use App\Services\GooglePlacesService;
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
+
+Schedule::call(function () {
+    Subscription::with('shop.owner')->lazyById()->each(function (Subscription $subscription) {
+        $end = $subscription->endsAt();
+        $shop = $subscription->shop;
+        if (! $end || ! $shop?->owner) {
+            return;
+        }
+
+        $type = match (true) {
+            $end->isFuture() && $end->lte(now()->addDays(7)) => 'upcoming',
+            $end->isPast() && $end->gt(now()->subDays(7)) => 'expired',
+            default => null,
+        };
+
+        if (! $type) {
+            return;
+        }
+
+        $inserted = DB::table('shop_reminders')->insertOrIgnore([
+            'shop_id' => $shop->id,
+            'type' => $type,
+            'period_ends_at' => $end,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        if ($inserted) {
+            $text = $type === 'upcoming'
+                ? "{$shop->name} expires on {$end->toDayDateTimeString()} UTC. Extend to stay public."
+                : "{$shop->name} has expired. Extend now: its QR code stops on {$end->copy()->addDays(7)->toDayDateTimeString()} UTC.";
+            Mail::raw($text, fn ($message) => $message->to($shop->owner->email)->subject('Your shop subscription'));
+        }
+    });
+})->hourly();
+
+Schedule::call(function (GooglePlacesService $googlePlaces) {
+    Shop::whereNotNull('google_place_id')->active()->lazyById()->each(
+        fn (Shop $shop) => $googlePlaces->fetchReviews($shop),
+    );
+})->everySixHours();
+
+Schedule::call(function (GooglePlacesService $googlePlaces) {
+    Shop::whereNotNull('google_place_id')->active()->lazyById()->each(
+        fn (Shop $shop) => $googlePlaces->fetchRating($shop),
+    );
+})->daily();
 
 ==================================================
 FILE: routes/settings.php
@@ -6362,14 +9552,48 @@ Route::get('/about', [PublicPageController::class, 'about'])->name('about');
 Route::get('/services', [PublicPageController::class, 'services'])->name('services');
 Route::get('/shops', [PublicShopController::class, 'index'])->name('shops.index');
 Route::get('/shops/{shop:slug}', [PublicShopController::class, 'show'])->name('shops.show');
-Route::get('/r/{token}', QrRedirectController::class)
+Route::get('/r/{token}/{customerToken?}', QrRedirectController::class)
     ->middleware('throttle:30,1')
     ->name('review.redirect');
 
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('dashboard', [ShopController::class, 'dashboard'])->name('dashboard');
+    Route::get('dashboard/shops', [ShopController::class, 'shops'])->name('dashboard.shops');
+    Route::get('dashboard/shops/create', [ShopController::class, 'create'])->name('dashboard.shops.create');
     Route::post('dashboard/shops', [ShopController::class, 'store'])->name('dashboard.shops.store');
+    Route::get('dashboard/shops/{shop}/client', [\App\Http\Controllers\ShopEditController::class, 'client'])->name('dashboard.shops.client');
+    Route::post('dashboard/shops/{shop}/publish', [\App\Http\Controllers\ShopEditController::class, 'publish'])->name('dashboard.shops.publish');
+    Route::get('dashboard/shops/{shop}/edit', [\App\Http\Controllers\ShopEditController::class, 'edit'])->name('dashboard.shops.edit');
+    Route::put('dashboard/shops/{shop}', [\App\Http\Controllers\ShopEditController::class, 'update'])->name('dashboard.shops.update');
+    Route::get('dashboard/shops/{shop}/qr/download', [\App\Http\Controllers\ShopEditController::class, 'downloadQr'])->name('dashboard.shops.qr.download');
+    Route::get('dashboard/shops/{shop}/billing', [\App\Http\Controllers\BillingController::class, 'show'])->name('dashboard.shops.billing');
+    Route::post('dashboard/shops/{shop}/billing/extend', [\App\Http\Controllers\BillingController::class, 'extend'])->name('dashboard.shops.billing.extend');
+    Route::get('dashboard/shops/{shop}/customers', [\App\Http\Controllers\ShopEditController::class, 'customers'])->name('dashboard.shops.customers');
+    Route::post('dashboard/shops/{shop}/customers', [\App\Http\Controllers\ShopEditController::class, 'storeCustomer'])->name('dashboard.shops.customers.store');
+    Route::post('dashboard/shops/{shop}/customers/{customer}/send', [\App\Http\Controllers\ShopEditController::class, 'sendCustomerLink'])->name('dashboard.shops.customers.send');
+    Route::get('dashboard/shops/{shop}/customers/{customer}/qr', [\App\Http\Controllers\ShopEditController::class, 'customerQr'])->name('dashboard.shops.customers.qr');
+    Route::get('dashboard/inbox', [\App\Http\Controllers\InboxController::class, 'index'])->name('dashboard.inbox');
+    Route::get('dashboard/inbox/{notification}/open', [\App\Http\Controllers\InboxController::class, 'open'])->name('dashboard.inbox.open');
+    Route::get('dashboard/billing', [\App\Http\Controllers\BillingController::class, 'overview'])->name('dashboard.billing');
+    Route::get('dashboard/help', [\App\Http\Controllers\HelpController::class, 'index'])->name('dashboard.help');
 });
+
+Route::middleware(['auth', 'verified', 'role:admin'])->prefix('admin')->group(function () {
+    Route::get('/', [\App\Http\Controllers\AdminController::class, 'dashboard'])->name('admin.dashboard');
+    Route::get('analytics', [\App\Http\Controllers\AdminController::class, 'analytics'])->name('admin.analytics');
+    Route::get('settings', [\App\Http\Controllers\AdminController::class, 'settings'])->name('admin.settings');
+    Route::post('settings', [\App\Http\Controllers\AdminController::class, 'updateSettings'])->name('admin.settings.update');
+    Route::get('plans', [\App\Http\Controllers\AdminController::class, 'plans'])->name('admin.plans');
+    Route::post('plans', [\App\Http\Controllers\AdminController::class, 'storePlan'])->name('admin.plans.store');
+    Route::put('plans/{plan}', [\App\Http\Controllers\AdminController::class, 'updatePlan'])->name('admin.plans.update');
+    Route::get('subscriptions', [\App\Http\Controllers\AdminController::class, 'subscriptions'])->name('admin.subscriptions');
+    Route::post('shops/{shop}/subscription', [\App\Http\Controllers\AdminController::class, 'grantSubscription'])->name('admin.shops.subscription');
+    Route::get('payments', [\App\Http\Controllers\AdminController::class, 'payments'])->name('admin.payments');
+    Route::get('shops', [\App\Http\Controllers\AdminController::class, 'shops'])->name('admin.shops');
+    Route::post('shops/{shop}/status', [\App\Http\Controllers\AdminController::class, 'setShopStatus'])->name('admin.shops.status');
+});
+
+Route::post('billing/webhook', [\App\Http\Controllers\BillingController::class, 'webhook'])->name('billing.webhook');
 
 require __DIR__.'/settings.php';
 
@@ -6681,6 +9905,8 @@ FILE: tests/Feature/DashboardTest.php
 <?php
 
 use App\Models\User;
+use App\Models\Shop;
+use App\Models\ShopCategory;
 
 test('guests are redirected to the login page', function () {
     $response = $this->get(route('dashboard'));
@@ -6693,6 +9919,68 @@ test('authenticated users can visit the dashboard', function () {
 
     $response = $this->get(route('dashboard'));
     $response->assertOk();
+});
+
+test('my shops lists only the logged in users shops', function () {
+    $user = User::factory()->create();
+    $other = User::factory()->create();
+    $category = ShopCategory::create(['name' => 'Restaurant', 'slug' => 'restaurant']);
+    Shop::create(['user_id' => $user->id, 'category_id' => $category->id, 'name' => 'My Shop', 'slug' => 'my-shop', 'qr_token' => 'my-token', 'status' => 'draft']);
+    Shop::create(['user_id' => $other->id, 'category_id' => $category->id, 'name' => 'Other Shop', 'slug' => 'other-shop', 'qr_token' => 'other-token', 'status' => 'draft']);
+
+    $this->actingAs($user)
+        ->get(route('dashboard.shops'))
+        ->assertOk()
+        ->assertSee('My Shop')
+        ->assertDontSee('Other Shop');
+});
+
+test('only a shop owner can edit a shop', function () {
+    $owner = User::factory()->create();
+    $other = User::factory()->create();
+    $category = ShopCategory::create(['name' => 'Cafe', 'slug' => 'cafe']);
+    $shop = Shop::create(['user_id' => $owner->id, 'category_id' => $category->id, 'name' => 'Owner Shop', 'slug' => 'owner-shop', 'qr_token' => 'owner-token', 'status' => 'draft']);
+
+    $this->actingAs($owner)
+        ->get(route('dashboard.shops.edit', $shop))
+        ->assertOk();
+    $this->actingAs($owner)
+        ->get(route('dashboard.shops.qr.download', $shop))
+        ->assertOk();
+
+    $this->actingAs($other)
+        ->get(route('dashboard.shops.edit', $shop))
+        ->assertForbidden()
+        ->assertViewIs('errors.403');
+});
+
+test('only a shop owner can open the shop client page', function () {
+    $owner = User::factory()->create();
+    $other = User::factory()->create();
+    $category = ShopCategory::create(['name' => 'Bar', 'slug' => 'bar']);
+    $shop = Shop::create(['user_id' => $owner->id, 'category_id' => $category->id, 'name' => 'Client Shop', 'slug' => 'client-shop', 'qr_token' => 'client-token', 'status' => 'draft']);
+
+    $this->actingAs($owner)
+        ->get(route('dashboard.shops.client', $shop))
+        ->assertOk();
+
+    $this->actingAs($other)
+        ->get(route('dashboard.shops.client', $shop))
+        ->assertForbidden()
+        ->assertViewIs('errors.403');
+});
+
+test('authenticated users can visit inbox billing and help pages', function () {
+    $user = User::factory()->create();
+
+    $this->actingAs($user)->get(route('dashboard.inbox'))->assertOk();
+    $this->actingAs($user)->get(route('dashboard.billing'))->assertOk();
+    $this->actingAs($user)->get(route('dashboard.help'))->assertOk();
+});
+
+test('payment webhook rejects unsigned requests', function () {
+    $this->post(route('billing.webhook'), [])
+        ->assertUnauthorized();
 });
 
 ==================================================
@@ -7470,4 +10758,8 @@ AWS_BUCKET=
 AWS_USE_PATH_STYLE_ENDPOINT=false
 
 VITE_APP_NAME="${APP_NAME}"
+
+PAYMONGO_SECRET_KEY=
+PAYMONGO_PUBLIC_KEY=
+PAYMONGO_WEBHOOK_SECRET=
 

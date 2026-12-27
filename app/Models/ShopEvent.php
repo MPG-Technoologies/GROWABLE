@@ -16,4 +16,38 @@ class ShopEvent extends Model
     {
         return ['created_at' => 'datetime'];
     }
+
+    protected static function booted(): void
+    {
+        static::created(function (ShopEvent $event) {
+            if ($event->event_type !== 'qr_scan') {
+                return;
+            }
+
+            $count = static::where('shop_id', $event->shop_id)->where('event_type', 'qr_scan')->count();
+            if (! in_array($count, [100, 500, 1000], true)) {
+                return;
+            }
+
+            $shop = $event->shop()->first();
+            if (! $shop?->owner) {
+                return;
+            }
+
+            AppNotification::create([
+                'user_id' => $shop->owner->id,
+                'shop_id' => $shop->id,
+                'type' => 'qr_milestone',
+                'title' => "QR milestone: {$count} scans",
+                'message' => "{$shop->name} reached {$count} QR scans.",
+                'tab' => 'usage',
+                'is_read' => false,
+            ]);
+        });
+    }
+
+    public function shop()
+    {
+        return $this->belongsTo(Shop::class);
+    }
 }

@@ -46,7 +46,8 @@ test('only a shop owner can edit a shop', function () {
 
     $this->actingAs($other)
         ->get(route('dashboard.shops.edit', $shop))
-        ->assertForbidden();
+        ->assertForbidden()
+        ->assertViewIs('errors.403');
 });
 
 test('only a shop owner can open the shop client page', function () {
@@ -61,5 +62,19 @@ test('only a shop owner can open the shop client page', function () {
 
     $this->actingAs($other)
         ->get(route('dashboard.shops.client', $shop))
-        ->assertForbidden();
+        ->assertForbidden()
+        ->assertViewIs('errors.403');
+});
+
+test('authenticated users can visit inbox billing and help pages', function () {
+    $user = User::factory()->create();
+
+    $this->actingAs($user)->get(route('dashboard.inbox'))->assertOk();
+    $this->actingAs($user)->get(route('dashboard.billing'))->assertOk();
+    $this->actingAs($user)->get(route('dashboard.help'))->assertOk();
+});
+
+test('payment webhook rejects unsigned requests', function () {
+    $this->post(route('billing.webhook'), [])
+        ->assertUnauthorized();
 });

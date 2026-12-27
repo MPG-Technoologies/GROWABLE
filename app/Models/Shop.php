@@ -7,6 +7,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use App\Enums\Feature;
+use Illuminate\Support\Facades\DB;
 
 class Shop extends Model
 {
@@ -54,6 +56,11 @@ class Shop extends Model
         return $this->hasMany(Offer::class);
     }
 
+    public function customers(): HasMany
+    {
+        return $this->hasMany(ShopCustomer::class);
+    }
+
     public function events(): HasMany
     {
         return $this->hasMany(ShopEvent::class);
@@ -77,6 +84,45 @@ class Shop extends Model
     public function latestReview(): HasOne
     {
         return $this->hasOne(GoogleReview::class)->latestOfMany('reviewed_at');
+    }
+
+    public function subscription(): HasOne
+    {
+        return $this->hasOne(Subscription::class);
+    }
+
+    public function canPublish(): bool
+    {
+        if ($this->status === 'suspended') {
+            return false;
+        }
+
+        if ($this->subscription?->isActive()) {
+            return true;
+        }
+
+        if ($this->subscription) {
+            return false;
+        }
+
+        $trialUsed = DB::table('users')->where('id', $this->user_id)->value('trial_used_at');
+
+        return $trialUsed === null;
+    }
+
+    public function hasFeature(Feature $feature): bool
+    {
+        $subscription = $this->subscription;
+        if (! $subscription?->isActive()) {
+            return false;
+        }
+
+        $plan = $subscription->plan;
+        if (! $plan && $trialPlanId = DB::table('system_settings')->where('key', 'trial_plan_id')->value('value')) {
+            $plan = Plan::find($trialPlanId);
+        }
+
+        return in_array($feature->value, $plan?->features ?? [], true);
     }
 
     public function scopeActive($query)
