@@ -3,14 +3,25 @@
 namespace App\Http\Controllers;
 
 use App\Models\Shop;
+use App\Models\ShopCustomer;
 use App\Models\ShopEvent;
 use Illuminate\Http\Request;
 
 class QrRedirectController extends Controller
 {
-    public function __invoke(Request $request, string $token)
+    public function __invoke(Request $request, string $token, ?string $customerToken = null)
     {
-        $shop = Shop::active()->where('qr_token', $token)->firstOrFail();
+        $shop = Shop::active()->with('subscription')->where('qr_token', $token)->firstOrFail();
+        if ($shop->subscription && ! $shop->subscription->qrWorks()) {
+            abort(404);
+        }
+
+        if ($customerToken) {
+            $customer = ShopCustomer::where('shop_id', $shop->id)
+                ->where('link_token', $customerToken)
+                ->first();
+            $customer?->markReached();
+        }
 
         $source = $request->query('source', 'qr');
         if (! in_array($source, ['qr', 'direct', 'search', 'shared_link'], true)) {
@@ -18,7 +29,7 @@ class QrRedirectController extends Controller
         }
 
         $sessionId = $request->session()->getId();
-        $deduplicationKey = $shop->id.':'.$sessionId;
+        $deduplicationKey = $sessionId;
         $recent = ShopEvent::where('shop_id', $shop->id)
             ->whereIn('event_type', ['qr_scan', 'link_click'])
             ->where('session_id', $deduplicationKey)
