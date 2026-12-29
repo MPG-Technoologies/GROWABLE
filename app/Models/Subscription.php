@@ -2,15 +2,24 @@
 
 namespace App\Models;
 
+use App\Support\Setting;
+use App\Support\ShopCache;
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
-use App\Support\Setting;
-use Illuminate\Database\Eloquent\Casts\Attribute;
 
 class Subscription extends Model
 {
     protected $fillable = ['shop_id', 'plan_id', 'trial_ends_at', 'paid_until'];
+
+    protected static function booted(): void
+    {
+        $flush = fn (self $sub) => ShopCache::invalidateShop($sub->shop_id, false);
+
+        static::saved($flush);
+        static::deleted($flush);
+    }
 
     protected function trialEndsAt(): Attribute
     {

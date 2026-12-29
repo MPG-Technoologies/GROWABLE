@@ -4,18 +4,20 @@ namespace App\Http\Controllers;
 
 use App\Actions\Shop\GrantSubscription;
 use App\Enums\Feature;
-use App\Models\Plan;
-use App\Models\Shop;
-use App\Models\Subscription;
-use App\Models\SubscriptionPayment;
 use App\Models\AdminAction;
 use App\Models\AppNotification;
-use App\Models\ShopEvent;
 use App\Models\GoogleRatingSnapshot;
+use App\Models\Plan;
+use App\Models\Shop;
+use App\Models\ShopEvent;
+use App\Models\Subscription;
+use App\Models\SubscriptionPayment;
 use App\Models\User;
 use App\Support\Setting;
+use App\Support\ShopCache;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
@@ -63,48 +65,65 @@ class AdminController extends Controller
             $data['comment'] ?? null,
         );
         $this->audit($request, 'grant_subscription', $shop, $data['comment'] ?? null, ['days' => $data['days']]);
+        ShopCache::invalidateAdmin();
 
         return back()->with('status', 'Subscription extended.');
     }
 
     public function dashboard(): View
     {
-        $activeSubscriptions = Subscription::where(function ($query) {
-            $query->where('trial_ends_at', '>', now())
-                ->orWhere('paid_until', '>', now());
-        })->count();
+        $summary = Cache::remember('admin:dashboard:summary', 60, function (): array {
+            $activeSubscriptions = Subscription::where(function ($query) {
+                $query->where('trial_ends_at', '>', now())
+                    ->orWhere('paid_until', '>', now());
+            })->count();
 
-        return view('admin.dashboard', [
-            'counts' => [
-                'shops' => Shop::count(),
-                'subscriptions' => Subscription::count(),
-                'active_subscriptions' => $activeSubscriptions,
-                'plans' => Plan::count(),
-                'pending_payments' => SubscriptionPayment::where('status', 'pending')->count(),
-                'paid_payments' => SubscriptionPayment::where('status', 'paid')->count(),
-            ],
-            'recentPayments' => SubscriptionPayment::with(['shop', 'plan'])->latest()->limit(5)->get(),
-        ]);
+            $paymentCounts = SubscriptionPayment::selectRaw('status, COUNT(*) as aggregate')
+                ->whereIn('status', ['pending', 'paid'])
+                ->groupBy('status')
+                ->pluck('aggregate', 'status');
+
+            return [
+                'counts' => [
+                    'shops' => Shop::count(),
+                    'subscriptions' => Subscription::count(),
+                    'active_subscriptions' => $activeSubscriptions,
+                    'plans' => Plan::count(),
+                    'pending_payments' => (int) ($paymentCounts['pending'] ?? 0),
+                    'paid_payments' => (int) ($paymentCounts['paid'] ?? 0),
+                ],
+                'recentPayments' => SubscriptionPayment::with(['shop', 'plan'])->latest()->limit(5)->get(),
+            ];
+        });
+
+        return view('admin.dashboard', $summary);
     }
 
     public function analytics(): View
     {
-        $shops = Shop::withCount(['events'])->orderByDesc('events_count')->limit(10)->get();
+        $summary = Cache::remember('admin:analytics:summary', 120, function (): array {
+            $eventCounts = ShopEvent::selectRaw('event_type, COUNT(*) as aggregate')
+                ->whereIn('event_type', ['profile_view', 'qr_scan', 'google_redirect'])
+                ->groupBy('event_type')
+                ->pluck('aggregate', 'event_type');
 
-        return view('admin.analytics', [
-            'counts' => [
-                'shops' => Shop::count(),
-                'clients' => User::where('role', 'client')->count(),
-                'views' => ShopEvent::where('event_type', 'profile_view')->count(),
-                'scans' => ShopEvent::where('event_type', 'qr_scan')->count(),
-                'redirects' => ShopEvent::where('event_type', 'google_redirect')->count(),
-            ],
-            'mostActive' => $shops,
-            'ratingDistribution' => GoogleRatingSnapshot::selectRaw('ROUND(rating) as rating, COUNT(*) as count')
-                ->groupByRaw('ROUND(rating)')
-                ->orderByRaw('ROUND(rating)')
-                ->pluck('count', 'rating'),
-        ]);
+            return [
+                'counts' => [
+                    'shops' => Shop::count(),
+                    'clients' => User::where('role', 'client')->count(),
+                    'views' => (int) ($eventCounts['profile_view'] ?? 0),
+                    'scans' => (int) ($eventCounts['qr_scan'] ?? 0),
+                    'redirects' => (int) ($eventCounts['google_redirect'] ?? 0),
+                ],
+                'mostActive' => Shop::withCount(['events'])->orderByDesc('events_count')->limit(10)->get(),
+                'ratingDistribution' => GoogleRatingSnapshot::selectRaw('ROUND(rating) as rating, COUNT(*) as count')
+                    ->groupByRaw('ROUND(rating)')
+                    ->orderByRaw('ROUND(rating)')
+                    ->pluck('count', 'rating'),
+            ];
+        });
+
+        return view('admin.analytics', $summary);
     }
 
     public function settings(): View
@@ -165,6 +184,7 @@ class AdminController extends Controller
             'is_active' => $request->boolean('is_active'),
         ]);
         $this->audit($request, 'create_plan', $plan);
+        ShopCache::invalidateAdmin();
 
         return back()->with('status', 'Plan created.');
     }
@@ -187,6 +207,7 @@ class AdminController extends Controller
             'is_active' => $request->boolean('is_active'),
         ]);
         $this->audit($request, 'update_plan', $plan, null, $data);
+        ShopCache::invalidateAdmin();
 
         return back()->with('status', 'Plan updated.');
     }
@@ -226,6 +247,7 @@ class AdminController extends Controller
             'is_read' => false,
         ]);
         $this->audit($request, 'update_shop_status', $shop, null, ['status' => $data['status']]);
+        ShopCache::invalidateShop($shop->id, true);
 
         return back()->with('status', 'Shop status updated.');
     }

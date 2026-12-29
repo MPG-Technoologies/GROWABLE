@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\ShopCache;
 use Illuminate\Database\Eloquent\Model;
 
 class ShopEvent extends Model
@@ -20,6 +21,8 @@ class ShopEvent extends Model
     protected static function booted(): void
     {
         static::created(function (ShopEvent $event) {
+            ShopCache::invalidateShop($event->shop_id, false);
+
             if ($event->event_type !== 'qr_scan') {
                 return;
             }

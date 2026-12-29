@@ -14,14 +14,17 @@ class ShopController extends Controller
     public function dashboard(Request $request): View
     {
         $shops = $request->user()->shops()
-            ->with(['category', 'latestRating'])
-            ->latest()
+            ->select(['id', 'user_id'])
+            ->withCount([
+                'events as views_count' => fn ($query) => $query->where('event_type', 'profile_view'),
+                'events as redirects_count' => fn ($query) => $query->where('event_type', 'google_redirect'),
+            ])
             ->get();
 
         $stats = [
             'shops' => $shops->count(),
-            'views' => $shops->sum(fn (Shop $shop) => $shop->events()->where('event_type', 'profile_view')->count()),
-            'redirects' => $shops->sum(fn (Shop $shop) => $shop->events()->where('event_type', 'google_redirect')->count()),
+            'views' => (int) $shops->sum('views_count'),
+            'redirects' => (int) $shops->sum('redirects_count'),
         ];
 
         return view('dashboard', compact('stats'));
@@ -30,6 +33,7 @@ class ShopController extends Controller
     public function shops(Request $request): View
     {
         $shops = $request->user()->shops()
+            ->select(['id', 'user_id', 'category_id', 'country_id', 'city_id', 'name', 'slug', 'status', 'created_at'])
             ->with(['category', 'latestRating', 'city', 'country'])
             ->latest()
             ->get();

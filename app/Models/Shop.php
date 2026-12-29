@@ -2,17 +2,27 @@
 
 namespace App\Models;
 
+use App\Enums\Feature;
+use App\Support\ShopCache;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
-use App\Enums\Feature;
 use Illuminate\Support\Facades\DB;
 
 class Shop extends Model
 {
     use SoftDeletes;
+
+    protected static function booted(): void
+    {
+        $flush = fn (self $shop) => ShopCache::invalidateShop($shop->id, true);
+
+        static::saved($flush);
+        static::deleted($flush);
+        static::restored($flush);
+    }
 
     protected $fillable = [
         'user_id', 'category_id', 'name', 'slug', 'description', 'overview', 'about',

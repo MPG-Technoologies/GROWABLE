@@ -20,7 +20,7 @@
         <flux:menu.separator />
         <flux:menu.radio.group>
             @include('partials.theme-toggle')
-            <flux:menu.item :href="route('profile.edit')" icon="cog" wire:navigate>
+            <flux:menu.item :href="route('profile.edit')" icon="cog" wire:navigate.hover>
                 {{ __('Settings') }}
             </flux:menu.item>
         </flux:menu.radio.group>

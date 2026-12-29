@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\EnsureUserHasRole;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -14,7 +15,7 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->trustProxies(at: '*');
-        $middleware->alias(['role' => \App\Http\Middleware\EnsureUserHasRole::class]);
+        $middleware->alias(['role' => EnsureUserHasRole::class]);
         $middleware->validateCsrfTokens(except: ['billing/webhook']);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

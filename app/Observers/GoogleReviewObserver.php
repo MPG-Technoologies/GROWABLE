@@ -2,16 +2,24 @@
 
 namespace App\Observers;
 
+use App\Jobs\SendResendEmailJob;
 use App\Models\AppNotification;
 use App\Models\GoogleReview;
-use Illuminate\Support\Facades\Http;
 
 class GoogleReviewObserver
 {
     public function created(GoogleReview $review): void
     {
+        $review->loadMissing('shop.owner');
+        $shop = $review->shop;
+        $owner = $shop?->owner;
+
+        if (! $shop || ! $owner) {
+            return;
+        }
+
         AppNotification::create([
-            'user_id' => $review->shop->owner->id,
+            'user_id' => $owner->id,
             'shop_id' => $review->shop_id,
             'type' => 'new_review',
             'title' => 'New Google review',
@@ -20,13 +28,20 @@ class GoogleReviewObserver
             'is_read' => false,
         ]);
 
-        if (config('services.resend.key') && $review->shop->owner->email) {
-            Http::withToken(config('services.resend.key'))->post('https://api.resend.com/emails', [
-                'from' => 'ReviewBoost <onboarding@resend.dev>',
-                'to' => [$review->shop->owner->email],
-                'subject' => "New review for {$review->shop->name}",
-                'html' => "{$review->author_name} left a {$review->rating}-star review.",
-            ]);
+        if (config('services.resend.key') && $owner->email) {
+            $body = "{$review->author_name} left a {$review->rating}-star review.";
+
+            SendResendEmailJob::dispatch(
+                to: $owner->email,
+                subject: "New review for {$shop->name}",
+                html: $body,
+                text: $body,
+                metadata: [
+                    'context' => 'new_google_review',
+                    'shop_id' => $review->shop_id,
+                    'review_id' => $review->id,
+                ],
+            );
         }
     }
 }

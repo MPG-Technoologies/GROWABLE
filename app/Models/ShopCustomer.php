@@ -2,11 +2,16 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\InvalidatesShopCache;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class ShopCustomer extends Model
 {
+    use InvalidatesShopCache;
+
+    protected bool $affectsPublicCatalogCache = false;
+
     protected $fillable = ['shop_id', 'name', 'phone', 'email', 'link_token', 'sent_at', 'redirected_at'];
 
     protected function casts(): array

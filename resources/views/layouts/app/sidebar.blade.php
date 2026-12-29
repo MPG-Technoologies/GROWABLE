@@ -33,14 +33,15 @@
                 $breadcrumbs[0]['href'] = null;
             }
         @endphp
+        @persist('sidebar')
         <flux:sidebar sticky collapsible class="border-e border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900">
             <flux:sidebar.header>
-                <x-app-logo :sidebar="true" href="{{ route('dashboard') }}" wire:navigate />
+                <x-app-logo :sidebar="true" href="{{ route('dashboard') }}" wire:navigate.hover />
                 <flux:sidebar.collapse class="in-data-flux-sidebar-on-desktop:not-in-data-flux-sidebar-collapsed-desktop:-mr-2" />
             </flux:sidebar.header>
 
             <flux:sidebar.nav>
-                <flux:sidebar.item icon="home" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>
+                <flux:sidebar.item icon="home" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate.hover>
                     {{ __('Dashboard') }}
                 </flux:sidebar.item>
                 <flux:sidebar.item
@@ -48,7 +49,7 @@
                     :href="route('dashboard.inbox')"
                     :current="request()->routeIs('dashboard.inbox*')"
                     :badge="$sidebarUnreadNotifications ?: null"
-                    wire:navigate
+                    wire:navigate.hover
                 >
                     Inbox
                 </flux:sidebar.item>
@@ -57,7 +58,8 @@
                         <flux:sidebar.item
                             :href="route('dashboard.shops.client', $sidebarShop)"
                             :current="(request()->routeIs('dashboard.shops.client') || request()->routeIs('dashboard.shops.edit')) && (int) request()->route('shop')?->getKey() === $sidebarShop->getKey()"
-                            wire:navigate
+                            data-shop-id="{{ $sidebarShop->getKey() }}"
+                            wire:navigate.hover
                         >
                             {{ $sidebarShop->name }}
                         </flux:sidebar.item>
@@ -65,6 +67,7 @@
 
                     <a
                         href="{{ route('dashboard.shops.create') }}"
+                        wire:navigate.hover
                         class="mt-2 flex w-full items-center justify-center rounded-lg bg-[#1dc26c]/20 border border-[#1dc26c] px-3 py-1 text-sm font-semibold text-white hover:bg-emerald-600"
                     >
                         + Add Shop
@@ -72,10 +75,10 @@
                 </flux:sidebar.group>
 
 
-                <flux:sidebar.item icon="credit-card" :href="route('dashboard.billing')" :current="request()->routeIs('dashboard.billing')" wire:navigate>
+                <flux:sidebar.item icon="credit-card" :href="route('dashboard.billing')" :current="request()->routeIs('dashboard.billing')" wire:navigate.hover>
                     Billing &amp; Pricing
                 </flux:sidebar.item>
-                <flux:sidebar.item icon="lifebuoy" :href="route('dashboard.help')" :current="request()->routeIs('dashboard.help')" wire:navigate>
+                <flux:sidebar.item icon="lifebuoy" :href="route('dashboard.help')" :current="request()->routeIs('dashboard.help')" wire:navigate.hover>
                     Help &amp; Support
                 </flux:sidebar.item>
 
@@ -86,28 +89,28 @@
                             heading="Admin"
                             class="grid"
                         >
-                            <flux:sidebar.item  :href="route('admin.dashboard')" :current="request()->routeIs('admin.dashboard')" wire:navigate>
+                            <flux:sidebar.item :href="route('admin.dashboard')" :current="request()->routeIs('admin.dashboard')" wire:navigate.hover>
                                 Dashboard
                             </flux:sidebar.item>
-                            <flux:sidebar.item :href="route('admin.analytics')" :current="request()->routeIs('admin.analytics')" wire:navigate>
+                            <flux:sidebar.item :href="route('admin.analytics')" :current="request()->routeIs('admin.analytics')" wire:navigate.hover>
                                 Analytics
                             </flux:sidebar.item>
-                            <flux:sidebar.item :href="route('admin.audit-log')" :current="request()->routeIs('admin.audit-log')" wire:navigate>
+                            <flux:sidebar.item :href="route('admin.audit-log')" :current="request()->routeIs('admin.audit-log')" wire:navigate.hover>
                                 Audit Log
                             </flux:sidebar.item>
-                            <flux:sidebar.item :href="route('admin.settings')" :current="request()->routeIs('admin.settings')" wire:navigate>
+                            <flux:sidebar.item :href="route('admin.settings')" :current="request()->routeIs('admin.settings')" wire:navigate.hover>
                                 Settings
                             </flux:sidebar.item>
-                            <flux:sidebar.item :href="route('admin.plans')" :current="request()->routeIs('admin.plans')" wire:navigate>
+                            <flux:sidebar.item :href="route('admin.plans')" :current="request()->routeIs('admin.plans')" wire:navigate.hover>
                                 Plans
                             </flux:sidebar.item>
-                            <flux:sidebar.item :href="route('admin.subscriptions')" :current="request()->routeIs('admin.subscriptions')" wire:navigate>
+                            <flux:sidebar.item :href="route('admin.subscriptions')" :current="request()->routeIs('admin.subscriptions')" wire:navigate.hover>
                                 Subscriptions
                             </flux:sidebar.item>
-                            <flux:sidebar.item :href="route('admin.payments')" :current="request()->routeIs('admin.payments')" wire:navigate>
+                            <flux:sidebar.item :href="route('admin.payments')" :current="request()->routeIs('admin.payments')" wire:navigate.hover>
                                 Payments
                             </flux:sidebar.item>
-                            <flux:sidebar.item :href="route('admin.shops')" :current="request()->routeIs('admin.shops')" wire:navigate>
+                            <flux:sidebar.item :href="route('admin.shops')" :current="request()->routeIs('admin.shops')" wire:navigate.hover>
                                 All Shops
                             </flux:sidebar.item>
                         </flux:sidebar.group>
@@ -127,6 +130,7 @@
 
             <x-desktop-user-menu class="hidden lg:block" :name="auth()->user()->name" />
         </flux:sidebar>
+        @endpersist
 
         <!-- App Header -->
         <flux:header class=" bg-transparent h-[20px]">
@@ -166,7 +170,7 @@
                     <flux:menu.separator />
 
                     <flux:menu.radio.group>
-                        <flux:menu.item :href="route('profile.edit')" icon="cog" wire:navigate>
+                        <flux:menu.item :href="route('profile.edit')" icon="cog" wire:navigate.hover>
                             {{ __('Settings') }}
                         </flux:menu.item>
                     </flux:menu.radio.group>
@@ -199,9 +203,47 @@
 
         <script>
             (() => {
+                const syncSidebarCurrentState = () => {
+                    const sidebar = document.querySelector('[data-flux-sidebar]');
+                    if (!sidebar) return;
+
+                    const currentPath = window.location.pathname.replace(/\/+$/, '') || '/';
+                    const shopMatch = currentPath.match(/^\/dashboard\/shops\/(\d+)(?:\/(client|edit))?$/);
+                    const activeShopId = shopMatch ? shopMatch[1] : null;
+
+                    sidebar.querySelectorAll('[data-flux-sidebar-item][href]').forEach((item) => {
+                        let targetPath;
+                        try {
+                            targetPath = new URL(item.getAttribute('href'), window.location.origin).pathname.replace(/\/+$/, '') || '/';
+                        } catch {
+                            return;
+                        }
+
+                        const itemShopId = item.getAttribute('data-shop-id');
+                        const isActive = itemShopId
+                            ? activeShopId === itemShopId
+                            : currentPath === targetPath || (targetPath === '/dashboard/inbox' && currentPath.startsWith('/dashboard/inbox/'));
+
+                        if (isActive) {
+                            item.setAttribute('data-current', '');
+                            item.setAttribute('aria-current', 'page');
+                        } else {
+                            item.removeAttribute('data-current');
+                            item.removeAttribute('aria-current');
+                        }
+                    });
+                };
+
+                if (!window.__growableSidebarNavBound) {
+                    window.__growableSidebarNavBound = true;
+                    document.addEventListener('livewire:navigated', syncSidebarCurrentState);
+                }
+                syncSidebarCurrentState();
+
                 const clock = document.getElementById('sidebar-utc-clock');
                 const date = document.getElementById('sidebar-utc-date');
-                if (!clock || !date) return;
+                if (!clock || !date || window.__growableUtcClockStarted) return;
+                window.__growableUtcClockStarted = true;
 
                 function updateUtcClock() {
                     const now = new Date();

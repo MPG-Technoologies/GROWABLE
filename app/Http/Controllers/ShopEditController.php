@@ -2,17 +2,19 @@
 
 namespace App\Http\Controllers;
 
-use App\Actions\Shop\ResolveShopLocation;
 use App\Actions\Shop\GenerateShopQr;
 use App\Actions\Shop\PublishShop;
+use App\Actions\Shop\ResolveShopLocation;
 use App\Enums\Feature;
-use App\Models\ShopCustomer;
+use App\Jobs\SendResendEmailJob;
 use App\Models\Shop;
 use App\Models\ShopCategory;
+use App\Models\ShopCustomer;
+use App\Support\ShopCache;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -41,6 +43,7 @@ class ShopEditController extends Controller
         } while (ShopCustomer::where('link_token', $token)->exists());
 
         $shop->customers()->create([...$data, 'link_token' => $token]);
+        ShopCache::invalidateShop($shop->id, false);
 
         return redirect()->route('dashboard.shops.client', ['shop' => $shop, 'tab' => 'customers'])
             ->with('status', 'Customer added.');
@@ -53,20 +56,28 @@ class ShopEditController extends Controller
         abort_unless($customer->shop_id === $shop->id, 404);
 
         if ($customer->email && config('services.resend.key')) {
-            Http::withToken(config('services.resend.key'))->post('https://api.resend.com/emails', [
-                'from' => 'ReviewBoost <onboarding@resend.dev>',
-                'to' => [$customer->email],
-                'subject' => "Share your feedback for {$shop->name}",
-                'html' => 'Use this personalized link: '.route('review.redirect', [
-                    'token' => $shop->qr_token,
-                    'customerToken' => $customer->link_token,
-                ]),
+            $reviewUrl = route('review.redirect', [
+                'token' => $shop->qr_token,
+                'customerToken' => $customer->link_token,
             ]);
+
+            SendResendEmailJob::dispatch(
+                to: $customer->email,
+                subject: "Share your feedback for {$shop->name}",
+                html: 'Use this personalized link: '.$reviewUrl,
+                text: 'Use this personalized link: '.$reviewUrl,
+                metadata: [
+                    'context' => 'customer_review_invite',
+                    'shop_id' => $shop->id,
+                    'customer_id' => $customer->id,
+                ],
+            );
         }
 
         $customer->update(['sent_at' => now()]);
+        ShopCache::invalidateShop($shop->id, false);
 
-        return back()->with('status', config('services.resend.key') ? 'Customer email sent.' : 'Customer link marked as sent (email provider not configured).');
+        return back()->with('status', config('services.resend.key') ? 'Customer email queued.' : 'Customer link marked as sent (email provider not configured).');
     }
 
     public function customerQr(Request $request, Shop $shop, ShopCustomer $customer, GenerateShopQr $qr): StreamedResponse
@@ -78,7 +89,7 @@ class ShopEditController extends Controller
         $url = route('review.redirect', ['token' => $shop->qr_token, 'customerToken' => $customer->link_token]);
 
         return response()->streamDownload(
-            fn () => print($qr->png($url)),
+            fn () => print ($qr->png($url)),
             Str::slug($customer->name).'-qr.png',
             ['Content-Type' => 'image/png'],
         );
@@ -92,6 +103,8 @@ class ShopEditController extends Controller
             return back()->withErrors(['subscription' => 'This shop cannot be published. Payment or an available trial is required.']);
         }
 
+        ShopCache::invalidateShop($shop->id, true);
+
         return back()->with('status', 'Shop published.');
     }
 
@@ -99,43 +112,68 @@ class ShopEditController extends Controller
     {
         abort_unless($shop->user_id === $request->user()->id, 403);
 
-        $shop->load([
-            'category',
-            'country',
-            'city',
-            'photos',
-            'items',
-            'offers',
-            'customers',
-            'latestRating',
-            'latestReview',
-            'subscription.plan',
-        ]);
-        $shop->load(['reviews' => fn ($query) => $query->orderByDesc('reviewed_at')->limit(5)]);
-
-        $totalReviews = $shop->reviews()->count();
-        $qrUrl = route('review.redirect', ['token' => $shop->qr_token, 'source' => 'qr']);
-        $qrSvg = $qr->svg($qrUrl);
-
-        $stats = [
-            'views' => $shop->events()->where('event_type', 'profile_view')->count(),
-            'redirects' => $shop->events()->where('event_type', 'google_redirect')->count(),
-            'scans' => $shop->events()->where('event_type', 'qr_scan')->count(),
-            'reviews' => $totalReviews,
-        ];
-
-        $subscription = $shop->subscription;
-        $subscriptionEnd = $subscription?->endsAt();
-        $isTrial = $subscription && $subscription->trial_ends_at
-            && (! $subscription->paid_until || $subscription->trial_ends_at->gt($subscription->paid_until));
-
         $tabs = ['overview', 'usage', 'page-setup', 'utilities', 'customers', 'reviews', 'analytics', 'settings'];
         $tab = $request->string('tab')->toString();
         if (! in_array($tab, $tabs, true)) {
             $tab = 'overview';
         }
 
-        $categories = ShopCategory::orderBy('name')->get();
+        $payload = Cache::remember(
+            ShopCache::clientKey($shop),
+            120,
+            function () use ($shop, $qr): array {
+                $loadedShop = Shop::query()
+                    ->with([
+                        'category',
+                        'country',
+                        'city',
+                        'photos',
+                        'items',
+                        'offers',
+                        'customers',
+                        'latestRating',
+                        'latestReview',
+                        'subscription.plan',
+                        'reviews' => fn ($query) => $query->orderByDesc('reviewed_at')->limit(5),
+                    ])
+                    ->withCount('reviews')
+                    ->findOrFail($shop->id);
+
+                $eventCounts = $loadedShop->events()
+                    ->selectRaw('event_type, COUNT(*) as aggregate')
+                    ->whereIn('event_type', ['profile_view', 'google_redirect', 'qr_scan'])
+                    ->groupBy('event_type')
+                    ->pluck('aggregate', 'event_type');
+
+                $qrUrl = route('review.redirect', ['token' => $loadedShop->qr_token, 'source' => 'qr']);
+
+                return [
+                    'shop' => $loadedShop,
+                    'qrSvg' => $qr->svg($qrUrl),
+                    'stats' => [
+                        'views' => (int) ($eventCounts['profile_view'] ?? 0),
+                        'redirects' => (int) ($eventCounts['google_redirect'] ?? 0),
+                        'scans' => (int) ($eventCounts['qr_scan'] ?? 0),
+                        'reviews' => (int) $loadedShop->reviews_count,
+                    ],
+                ];
+            },
+        );
+
+        $shop = $payload['shop'];
+        $qrSvg = $payload['qrSvg'];
+        $stats = $payload['stats'];
+
+        $subscription = $shop->subscription;
+        $subscriptionEnd = $subscription?->endsAt();
+        $isTrial = $subscription && $subscription->trial_ends_at
+            && (! $subscription->paid_until || $subscription->trial_ends_at->gt($subscription->paid_until));
+
+        $categories = Cache::remember(
+            'shop_categories:ordered',
+            300,
+            fn () => ShopCategory::orderBy('name')->get(),
+        );
         $canAccessCustomers = $shop->hasFeature(Feature::Customers);
         $canAccessReviews = $shop->hasFeature(Feature::Reviews);
         $canAccessAnalytics = $shop->hasFeature(Feature::Analytics);
@@ -174,7 +212,7 @@ class ShopEditController extends Controller
         $url = route('review.redirect', ['token' => $shop->qr_token, 'source' => 'qr']);
 
         return response()->streamDownload(
-            fn () => print($qr->png($url)),
+            fn () => print ($qr->png($url)),
             str($shop->slug)->slug().'-qr.png',
             ['Content-Type' => 'image/png'],
         );
@@ -232,6 +270,7 @@ class ShopEditController extends Controller
         }
 
         $shop->update($changes);
+        ShopCache::invalidateShop($shop->id, true);
 
         return redirect()->route('dashboard.shops.client', $shop)->with('status', 'Shop updated.');
     }
