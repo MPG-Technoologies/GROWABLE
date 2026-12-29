@@ -118,49 +118,44 @@ class ShopEditController extends Controller
             $tab = 'overview';
         }
 
+        $shop->load([
+            'category',
+            'country',
+            'city',
+            'photos',
+            'items',
+            'offers',
+            'customers',
+            'latestRating',
+            'latestReview',
+            'subscription.plan',
+            'reviews' => fn ($query) => $query->orderByDesc('reviewed_at')->limit(5),
+        ])->loadCount('reviews');
+
         $payload = Cache::remember(
             ShopCache::clientKey($shop),
             120,
             function () use ($shop, $qr): array {
-                $loadedShop = Shop::query()
-                    ->with([
-                        'category',
-                        'country',
-                        'city',
-                        'photos',
-                        'items',
-                        'offers',
-                        'customers',
-                        'latestRating',
-                        'latestReview',
-                        'subscription.plan',
-                        'reviews' => fn ($query) => $query->orderByDesc('reviewed_at')->limit(5),
-                    ])
-                    ->withCount('reviews')
-                    ->findOrFail($shop->id);
-
-                $eventCounts = $loadedShop->events()
+                $eventCounts = $shop->events()
                     ->selectRaw('event_type, COUNT(*) as aggregate')
                     ->whereIn('event_type', ['profile_view', 'google_redirect', 'qr_scan'])
                     ->groupBy('event_type')
                     ->pluck('aggregate', 'event_type');
 
-                $qrUrl = route('review.redirect', ['token' => $loadedShop->qr_token, 'source' => 'qr']);
+                $qrUrl = route('review.redirect', ['token' => $shop->qr_token, 'source' => 'qr']);
 
                 return [
-                    'shop' => $loadedShop,
                     'qrSvg' => $qr->svg($qrUrl),
                     'stats' => [
                         'views' => (int) ($eventCounts['profile_view'] ?? 0),
                         'redirects' => (int) ($eventCounts['google_redirect'] ?? 0),
                         'scans' => (int) ($eventCounts['qr_scan'] ?? 0),
-                        'reviews' => (int) $loadedShop->reviews_count,
+                        'reviews' => (int) $shop->reviews_count,
                     ],
                 ];
             },
         );
 
-        $shop = $payload['shop'];
         $qrSvg = $payload['qrSvg'];
         $stats = $payload['stats'];
 
@@ -169,11 +164,7 @@ class ShopEditController extends Controller
         $isTrial = $subscription && $subscription->trial_ends_at
             && (! $subscription->paid_until || $subscription->trial_ends_at->gt($subscription->paid_until));
 
-        $categories = Cache::remember(
-            'shop_categories:ordered',
-            300,
-            fn () => ShopCategory::orderBy('name')->get(),
-        );
+        $categories = ShopCategory::orderBy('name')->get();
         $canAccessCustomers = $shop->hasFeature(Feature::Customers);
         $canAccessReviews = $shop->hasFeature(Feature::Reviews);
         $canAccessAnalytics = $shop->hasFeature(Feature::Analytics);

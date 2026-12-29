@@ -98,6 +98,7 @@ test('SendResendEmailJob posts payload to Resend API when key is configured', fu
 });
 
 test('public shop show returns ETag and 304 Not Modified and invalidates on update', function () {
+    config(['cache.default' => 'database']);
     Cache::flush();
     $owner = User::factory()->create();
     $category = ShopCategory::create(['name' => 'Retail', 'slug' => 'retail']);
@@ -110,9 +111,20 @@ test('public shop show returns ETag and 304 Not Modified and invalidates on upda
         'status' => 'active',
     ]);
 
+    $this->get(route('home'))->assertOk();
+    $this->get(route('home'))->assertOk();
+
+    $indexFirst = $this->get(route('shops.index'))->assertOk();
+    $this->get(route('shops.index'))->assertOk();
+    $this->withHeaders(['If-None-Match' => $indexFirst->headers->get('ETag')])
+        ->get(route('shops.index'))
+        ->assertStatus(304);
+
     $first = $this->get(route('shops.show', $shop))->assertOk();
     $etag = $first->headers->get('ETag');
     expect($etag)->not->toBeNull();
+
+    $this->get(route('shops.show', $shop))->assertOk();
 
     $this->withHeaders(['If-None-Match' => $etag])
         ->get(route('shops.show', $shop))

@@ -30,12 +30,12 @@ class ShopCache
 
     public static function publicShowKey(Shop $shop): string
     {
-        return "shop:{$shop->id}:public:v".self::shopPublicVersion($shop);
+        return "shop:{$shop->id}:public:html:v".self::shopPublicVersion($shop);
     }
 
     public static function clientKey(Shop $shop): string
     {
-        return "shop:{$shop->id}:client:v".self::shopClientVersion($shop);
+        return "shop:{$shop->id}:client:meta:v".self::shopClientVersion($shop);
     }
 
     public static function invalidateShop(?int $shopId, bool $affectsPublicCatalog = true): void
@@ -63,8 +63,8 @@ class ShopCache
 
     public static function invalidateAdmin(): void
     {
-        Cache::forget('admin:dashboard:summary');
-        Cache::forget('admin:analytics:summary');
+        Cache::forget('admin:dashboard:counts');
+        Cache::forget('admin:analytics:metrics');
     }
 
     private static function bumpCounter(string $key): void

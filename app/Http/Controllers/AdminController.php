@@ -72,7 +72,7 @@ class AdminController extends Controller
 
     public function dashboard(): View
     {
-        $summary = Cache::remember('admin:dashboard:summary', 60, function (): array {
+        $counts = Cache::remember('admin:dashboard:counts', 60, function (): array {
             $activeSubscriptions = Subscription::where(function ($query) {
                 $query->where('trial_ends_at', '>', now())
                     ->orWhere('paid_until', '>', now());
@@ -84,24 +84,24 @@ class AdminController extends Controller
                 ->pluck('aggregate', 'status');
 
             return [
-                'counts' => [
-                    'shops' => Shop::count(),
-                    'subscriptions' => Subscription::count(),
-                    'active_subscriptions' => $activeSubscriptions,
-                    'plans' => Plan::count(),
-                    'pending_payments' => (int) ($paymentCounts['pending'] ?? 0),
-                    'paid_payments' => (int) ($paymentCounts['paid'] ?? 0),
-                ],
-                'recentPayments' => SubscriptionPayment::with(['shop', 'plan'])->latest()->limit(5)->get(),
+                'shops' => Shop::count(),
+                'subscriptions' => Subscription::count(),
+                'active_subscriptions' => $activeSubscriptions,
+                'plans' => Plan::count(),
+                'pending_payments' => (int) ($paymentCounts['pending'] ?? 0),
+                'paid_payments' => (int) ($paymentCounts['paid'] ?? 0),
             ];
         });
 
-        return view('admin.dashboard', $summary);
+        return view('admin.dashboard', [
+            'counts' => $counts,
+            'recentPayments' => SubscriptionPayment::with(['shop', 'plan'])->latest()->limit(5)->get(),
+        ]);
     }
 
     public function analytics(): View
     {
-        $summary = Cache::remember('admin:analytics:summary', 120, function (): array {
+        $metrics = Cache::remember('admin:analytics:metrics', 120, function (): array {
             $eventCounts = ShopEvent::selectRaw('event_type, COUNT(*) as aggregate')
                 ->whereIn('event_type', ['profile_view', 'qr_scan', 'google_redirect'])
                 ->groupBy('event_type')
@@ -115,15 +115,19 @@ class AdminController extends Controller
                     'scans' => (int) ($eventCounts['qr_scan'] ?? 0),
                     'redirects' => (int) ($eventCounts['google_redirect'] ?? 0),
                 ],
-                'mostActive' => Shop::withCount(['events'])->orderByDesc('events_count')->limit(10)->get(),
                 'ratingDistribution' => GoogleRatingSnapshot::selectRaw('ROUND(rating) as rating, COUNT(*) as count')
                     ->groupByRaw('ROUND(rating)')
                     ->orderByRaw('ROUND(rating)')
-                    ->pluck('count', 'rating'),
+                    ->pluck('count', 'rating')
+                    ->all(),
             ];
         });
 
-        return view('admin.analytics', $summary);
+        return view('admin.analytics', [
+            'counts' => $metrics['counts'],
+            'mostActive' => Shop::withCount(['events'])->orderByDesc('events_count')->limit(10)->get(),
+            'ratingDistribution' => collect($metrics['ratingDistribution']),
+        ]);
     }
 
     public function settings(): View

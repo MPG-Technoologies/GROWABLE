@@ -9,28 +9,30 @@ use App\Support\ShopCache;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\View\View;
 
 class PublicShopController extends Controller
 {
-    public function landing(Request $request): View
+    public function landing(Request $request): Response
     {
         $version = ShopCache::publicCatalogVersion();
 
-        [$shops, $categories] = Cache::remember(
-            "public:landing:v{$version}",
+        $html = Cache::remember(
+            "public:landing:html:v{$version}",
             120,
-            fn (): array => [
-                Shop::active()
+            function (): string {
+                $shops = Shop::active()
                     ->with(['category', 'latestRating', 'latestReview', 'photos'])
                     ->latest()
                     ->limit(6)
-                    ->get(),
-                ShopCategory::withCount(['shops' => fn ($query) => $query->active()])->get(),
-            ],
+                    ->get();
+
+                $categories = ShopCategory::withCount(['shops' => fn ($query) => $query->active()])->get();
+
+                return view('welcome', compact('shops', 'categories'))->render();
+            },
         );
 
-        return view('welcome', compact('shops', 'categories'));
+        return response($html, 200, ['Content-Type' => 'text/html; charset=UTF-8']);
     }
 
     public function index(Request $request): Response
@@ -50,18 +52,18 @@ class PublicShopController extends Controller
         $etag = sha1("public-shops:v{$version}:{$queryHash}");
 
         $probe = response('', 200)
-            ->setEtag($etag)
+            ->setEtag($etag, weak: true)
             ->header('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
 
         if ($probe->isNotModified($request)) {
             return $probe;
         }
 
-        [$shops, $categories] = Cache::remember(
-            "public:shops:v{$version}:{$queryHash}",
+        $html = Cache::remember(
+            "public:shops:html:v{$version}:{$queryHash}",
             60,
-            fn (): array => [
-                Shop::active()
+            function () use ($queryState): string {
+                $shops = Shop::active()
                     ->with(['category', 'latestRating', 'photos'])
                     ->when($queryState['search'], function ($query, $search) {
                         $query->where(function ($query) use ($search) {
@@ -81,14 +83,16 @@ class PublicShopController extends Controller
                     ))
                     ->latest()
                     ->paginate(12)
-                    ->withQueryString(),
-                ShopCategory::withCount(['shops' => fn ($query) => $query->active()])->get(),
-            ],
+                    ->withQueryString();
+
+                $categories = ShopCategory::withCount(['shops' => fn ($query) => $query->active()])->get();
+
+                return view('shops.index', compact('shops', 'categories'))->render();
+            },
         );
 
-        return response()
-            ->view('shops.index', compact('shops', 'categories'))
-            ->setEtag($etag)
+        return response($html, 200, ['Content-Type' => 'text/html; charset=UTF-8'])
+            ->setEtag($etag, weak: true)
             ->header('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
     }
 
@@ -120,32 +124,35 @@ class PublicShopController extends Controller
         }
 
         $probe = response('', 200)
-            ->setEtag($etag)
+            ->setEtag($etag, weak: true)
             ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
 
         if ($probe->isNotModified($request)) {
             return $probe;
         }
 
-        $cachedShop = Cache::remember(
+        $html = Cache::remember(
             $cacheKey,
             120,
-            fn (): Shop => Shop::query()
-                ->with([
-                    'category',
-                    'photos',
-                    'items',
-                    'offers',
-                    'latestRating',
-                    'reviews' => fn ($query) => $query->orderByDesc('reviewed_at')->limit(6),
-                ])
-                ->withCount('reviews')
-                ->findOrFail($shop->id),
+            function () use ($shop): string {
+                $loadedShop = Shop::query()
+                    ->with([
+                        'category',
+                        'photos',
+                        'items',
+                        'offers',
+                        'latestRating',
+                        'reviews' => fn ($query) => $query->orderByDesc('reviewed_at')->limit(6),
+                    ])
+                    ->withCount('reviews')
+                    ->findOrFail($shop->id);
+
+                return view('shops.show', ['shop' => $loadedShop])->render();
+            },
         );
 
-        return response()
-            ->view('shops.show', ['shop' => $cachedShop])
-            ->setEtag($etag)
+        return response($html, 200, ['Content-Type' => 'text/html; charset=UTF-8'])
+            ->setEtag($etag, weak: true)
             ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
     }
 }
